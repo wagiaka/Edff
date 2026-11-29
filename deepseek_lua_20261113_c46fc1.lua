@@ -1,4 +1,3 @@
---!strict
 --========================================================
 -- SUNSET UI + 99 NIGHTS (SAFE UI MOUNT + ALL FEATURES)
 --========================================================
@@ -197,7 +196,7 @@ local CHILD_KEY: string   = "Lost Child"
 -- HELPERS
 --========================================================
 
-local function hasKey(name: any, keys: {string}): boolean
+local function hasKey(name: any, keys: {string})
 	if type(name) ~= "string" then return false end
 	local n = string.lower(name)
 	for _, k in keys do
@@ -206,7 +205,7 @@ local function hasKey(name: any, keys: {string}): boolean
 	return false
 end
 
-local function matchesExact(name: any, list: {string}): boolean
+local function matchesExact(name: any, list: {string})
 	if type(name) ~= "string" then return false end
 	for _, v in list do
 		if name == v or string.lower(name) == string.lower(v) then return true end
@@ -219,14 +218,14 @@ local function isStackableBlueprint(name)
 	return STACKABLE_BLUEPRINTS[string.lower(name)] == true
 end
 
-local function root(): BasePart?
+local function root()
 	local c = Player.Character
-	return c and c:FindFirstChild("HumanoidRootPart") :: BasePart?
+	return (c and c:FindFirstChild("HumanoidRootPart")) 
 end
 
-local function hum(): Humanoid?
+local function hum()
 	local c = Player.Character
-	return c and c:FindFirstChildOfClass("Humanoid") :: Humanoid?
+	return c and c:FindFirstChildOfClass("Humanoid") 
 end
 
 local function partOf(m)
@@ -346,7 +345,7 @@ local function getScrapperPart()
 	return nil
 end
 
-local function getNilByName(name: string): {any}
+local function getNilByName(name: string)
 	local out: {any} = {}
 	if not getnilinstances then return out end
 	local ok, nilList = pcall(getnilinstances)
@@ -363,7 +362,7 @@ end
 --========================================================
 
 local childSet = {}
-local function isChildModel(o: any): boolean
+local function isChildModel(o: any)
 	return o and o:IsA("Model") and string.find(o.Name, CHILD_KEY, 1, true) ~= nil
 end
 
@@ -738,7 +737,7 @@ Workspace.ChildRemoved:Connect(function(c)
 	if c.Name == "Map" then resetCounter(); cachedFirePart = nil; cachedScrapperPart = nil end
 end)
 
-local function nextId(): string
+local function nextId()
 	hitCounter += 1; return hitCounter .. "_" .. TOOL_SUFFIX
 end
 
@@ -1397,7 +1396,10 @@ local function pullAllExact(nameList)
 	return count
 end
 
-local fireStatusText: string, fireStatusLbl: TextLabel?, isDumpingFuel: boolean, totalFuelMoved: number = "Chờ bật auto dồn lửa trại...", nil, false, 0
+local fireStatusText: string = "Chờ bật auto dồn lửa trại..."
+local fireStatusLbl: TextLabel? = nil
+local isDumpingFuel: boolean = false
+local totalFuelMoved: number = 0
 local function updateFireStatus(txt) fireStatusText = txt; if fireStatusLbl and fireStatusLbl.Parent then fireStatusLbl.Text = txt end end
 
 local function dumpFuelToFire()
@@ -1444,7 +1446,10 @@ task.spawn(function()
 	end
 end)
 
-local scrapStatusText: string, scrapStatusLbl: TextLabel?, isMovingScrap: boolean, totalScrapMoved: number = "Chờ bật auto TP Scrapper...", nil, false, 0
+local scrapStatusText: string = "Chờ bật auto TP Scrapper..."
+local scrapStatusLbl: TextLabel? = nil
+local isMovingScrap: boolean = false
+local totalScrapMoved: number = 0
 local function updateScrapStatus(txt) scrapStatusText = txt; if scrapStatusLbl and scrapStatusLbl.Parent then scrapStatusLbl.Text = txt end end
 
 local function isValidScrapItem(obj)
