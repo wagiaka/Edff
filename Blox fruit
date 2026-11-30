@@ -1,0 +1,1612 @@
+-- olliE_menu.lua
+-- Toggle menu: INSERT (PC) or the floating [≡] button (touch).
+-- Tabs: ESP, MOVE, FARM, MISC, CONFIG.
+
+local getRbxSettings = settings -- engine global; `settings` below is the menu table
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local HttpService = game:GetService("HttpService")
+local Lighting = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+
+local MENU_KEY = Enum.KeyCode.Insert
+local CONFIG_FILE = "olliE_menu.json"
+
+local ESP_INTERVAL = 0.1 -- seconds between ESP refreshes
+local OBJ_ESP_CAP = 40 -- max chest/fruit labels drawn at once
+local SCAN_BUDGET = 1500 -- instances examined per frame while scanning
+local LAG_BUDGET = 600 -- instances processed per frame by anti-lag
+local COLLECT_REVISIT = 90 -- seconds before a visited chest is retried
+local ARRIVE_DIST = 3 -- studs
+
+local settings = {
+	espEnabled = false,
+	espNames = true,
+	espDistance = true,
+	espFill = true,
+	espMaxDistance = 2000,
+
+	espChests = false,
+	espFruits = false,
+	objMaxDistance = 3000,
+
+	-- [kind: Instance.Name substring, comma separated | build: unknown | source: assumption, no dump given | unverified]
+	chestPatterns = "chest",
+	-- [kind: Instance.Name substring, comma separated | build: unknown | source: assumption, no dump given | unverified]
+	fruitPatterns = "fruit",
+
+	flyEnabled = false,
+	flySpeed = 60,
+	infJump = false,
+	highJump = false,
+	jumpPower = 120,
+	speedEnabled = false,
+	walkSpeed = 50,
+	cframeSpeed = false,
+	cframeBoost = 40,
+	noclip = false,
+
+	autoChest = false,
+	collectSpeed = 200,
+	collectRange = 5000,
+	collectDwell = 0.5,
+
+	antiLag = false,
+}
+
+local connections = {}
+local refreshers = {}
+
+local function connect(signal, fn)
+	local c = signal:Connect(fn)
+	table.insert(connections, c)
+	return c
+end
+
+local function new(class, props, parent)
+	local inst = Instance.new(class)
+	for k, v in pairs(props) do
+		inst[k] = v
+	end
+	if parent then
+		inst.Parent = parent
+	end
+	return inst
+end
+
+local function weak()
+	return setmetatable({}, { __mode = "k" })
+end
+
+local function getHumanoid()
+	local char = LocalPlayer.Character
+	return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRoot()
+	local char = LocalPlayer.Character
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+-- GUI root ------------------------------------------------------------------
+
+local screenGui = new("ScreenGui", {
+	Name = "olliE_menu",
+	ResetOnSpawn = false,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	DisplayOrder = 999,
+})
+
+pcall(function()
+	screenGui.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+end)
+if not screenGui.Parent then
+	screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local espFolder = new("Folder", { Name = "esp" }, screenGui)
+
+-- Shared state --------------------------------------------------------------
+
+local collect = {
+	target = nil,
+	arrivedAt = nil,
+	touched = false,
+	visited = weak(),
+}
+
+-- Movement (speed / jump) ---------------------------------------------------
+-- Layer 1: set WalkSpeed/Jump every Stepped + Heartbeat.
+-- Layer 2: re-apply the instant the game writes the property.
+-- Layer 3: CFrame boost (separate toggle) for games that pin WalkSpeed.
+
+local original = { walkSpeed = 16, jumpPower = 50, jumpHeight = 7.2 }
+local speedApplied = false
+local jumpApplied = false
+local boundHum = nil
+local humConns = {}
+
+local function desiredJumpHeight()
+	return (settings.jumpPower * settings.jumpPower) / (2 * Workspace.Gravity)
+end
+
+local function enforce(hum)
+	if settings.speedEnabled and hum.WalkSpeed ~= settings.walkSpeed then
+		hum.WalkSpeed = settings.walkSpeed
+	end
+	if settings.highJump then
+		if hum.UseJumpPower then
+			if hum.JumpPower ~= settings.jumpPower then
+				hum.JumpPower = settings.jumpPower
+			end
+		else
+			local h = desiredJumpHeight()
+			if hum.JumpHeight ~= h then
+				hum.JumpHeight = h
+			end
+		end
+	end
+end
+
+local function unbindHumanoid()
+	for _, c in ipairs(humConns) do
+		c:Disconnect()
+	end
+	table.clear(humConns)
+	boundHum = nil
+end
+
+local function bindHumanoid(hum)
+	unbindHumanoid()
+	boundHum = hum
+	for _, prop in ipairs({ "WalkSpeed", "JumpPower", "JumpHeight", "UseJumpPower" }) do
+		table.insert(
+			humConns,
+			hum:GetPropertyChangedSignal(prop):Connect(function()
+				enforce(hum)
+			end)
+		)
+	end
+end
+
+local function applyMovement()
+	local hum = getHumanoid()
+	if not hum then
+		return
+	end
+
+	if hum ~= boundHum then
+		bindHumanoid(hum)
+		speedApplied = false
+		jumpApplied = false
+	end
+
+	if settings.speedEnabled then
+		if not speedApplied then
+			original.walkSpeed = hum.WalkSpeed
+			speedApplied = true
+		end
+	elseif speedApplied then
+		hum.WalkSpeed = original.walkSpeed
+		speedApplied = false
+	end
+
+	if settings.highJump then
+		if not jumpApplied then
+			original.jumpPower = hum.JumpPower
+			original.jumpHeight = hum.JumpHeight
+			jumpApplied = true
+		end
+	elseif jumpApplied then
+		hum.JumpPower = original.jumpPower
+		hum.JumpHeight = original.jumpHeight
+		jumpApplied = false
+	end
+
+	enforce(hum)
+end
+
+local function updateCFrameSpeed(dt)
+	if not settings.cframeSpeed or settings.flyEnabled then
+		return
+	end
+	local root, hum = getRoot(), getHumanoid()
+	if not root or not hum then
+		return
+	end
+	local md = hum.MoveDirection
+	if md.Magnitude > 0 then
+		root.CFrame = root.CFrame + md * (settings.cframeBoost * dt)
+	end
+end
+
+-- Fly -----------------------------------------------------------------------
+-- Keyboard: WASD / Space / LeftCtrl.
+-- Touch: joystick moves along the camera direction, jump button ascends.
+
+local flyBV, flyBG = nil, nil
+
+local function stopFly()
+	if flyBV then
+		flyBV:Destroy()
+		flyBV = nil
+	end
+	if flyBG then
+		flyBG:Destroy()
+		flyBG = nil
+	end
+	local hum = getHumanoid()
+	if hum then
+		hum.PlatformStand = false
+	end
+end
+
+local function updateFly()
+	local root, hum = getRoot(), getHumanoid()
+	if not settings.flyEnabled or not root or not hum then
+		if flyBV or flyBG then
+			stopFly()
+		end
+		return
+	end
+
+	if not flyBV or flyBV.Parent ~= root or not flyBG or flyBG.Parent ~= root then
+		stopFly()
+		flyBV = new("BodyVelocity", {
+			MaxForce = Vector3.new(1e9, 1e9, 1e9),
+			Velocity = Vector3.zero,
+		}, root)
+		flyBG = new("BodyGyro", {
+			MaxTorque = Vector3.new(1e9, 1e9, 1e9),
+			P = 9e4,
+			CFrame = root.CFrame,
+		}, root)
+	end
+
+	hum.PlatformStand = true
+
+	local cam = Workspace.CurrentCamera
+	local cf = cam.CFrame
+	local dir = Vector3.zero
+	local keyMoved = false
+	local up = false
+
+	if not UserInputService:GetFocusedTextBox() then
+		if UserInputService:IsKeyDown(Enum.KeyCode.W) then
+			dir += cf.LookVector
+			keyMoved = true
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.S) then
+			dir -= cf.LookVector
+			keyMoved = true
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.D) then
+			dir += cf.RightVector
+			keyMoved = true
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.A) then
+			dir -= cf.RightVector
+			keyMoved = true
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+			up = true
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+			dir -= Vector3.yAxis
+		end
+	end
+
+	if not keyMoved then
+		local md = hum.MoveDirection
+		if md.Magnitude > 0 then
+			local rel = cf:VectorToObjectSpace(md)
+			dir += cf.LookVector * (-rel.Z) + cf.RightVector * rel.X
+		end
+	end
+
+	if hum.Jump then
+		up = true
+	end
+	if up then
+		dir += Vector3.yAxis
+	end
+
+	if dir.Magnitude > 0 then
+		dir = dir.Unit
+	end
+
+	flyBV.Velocity = dir * settings.flySpeed
+	flyBG.CFrame = cf
+end
+
+-- Noclip --------------------------------------------------------------------
+
+local noclipParts = {}
+
+local function restoreNoclip()
+	for part in pairs(noclipParts) do
+		if part and part.Parent then
+			part.CanCollide = true
+		end
+		noclipParts[part] = nil
+	end
+end
+
+local function updateNoclip()
+	local want = settings.noclip or (settings.autoChest and collect.target ~= nil)
+	if not want then
+		if next(noclipParts) ~= nil then
+			restoreNoclip()
+		end
+		return
+	end
+	local char = LocalPlayer.Character
+	if not char then
+		return
+	end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") and part.CanCollide then
+			part.CanCollide = false
+			noclipParts[part] = true
+		end
+	end
+end
+
+-- Infinite jump ---------------------------------------------------------------
+
+connect(UserInputService.JumpRequest, function()
+	if not settings.infJump then
+		return
+	end
+	local hum = getHumanoid()
+	if hum then
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+	end
+end)
+
+-- World tracking (chests / fruits) --------------------------------------------
+-- Name-substring match, cached via DescendantAdded/Removing, initial scan is
+-- budgeted per frame so a big map does not freeze the client.
+
+local chestPats, fruitPats = {}, {}
+local tracked = { chest = {}, fruit = {} } -- [kind][instance] = true
+local scanQueue, scanIndex = {}, 1
+local worldScanned = false
+
+local function parsePatterns(str)
+	local out = {}
+	for token in string.gmatch(str or "", "[^,]+") do
+		local t = string.match(token:lower(), "^%s*(.-)%s*$")
+		if t and t ~= "" then
+			table.insert(out, t)
+		end
+	end
+	return out
+end
+
+local function nameMatches(name, pats)
+	local n = name:lower()
+	for _, p in ipairs(pats) do
+		if string.find(n, p, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function hasTrackedAncestor(inst)
+	local cur = inst.Parent
+	while cur and cur ~= Workspace do
+		if tracked.chest[cur] or tracked.fruit[cur] then
+			return true
+		end
+		cur = cur.Parent
+	end
+	return false
+end
+
+local function isPlayerOwned(inst)
+	local cur = inst.Parent
+	while cur and cur ~= Workspace do
+		if cur:IsA("Model") and Players:GetPlayerFromCharacter(cur) then
+			return true
+		end
+		cur = cur.Parent
+	end
+	return false
+end
+
+local function hasMatchingChild(inst, pats)
+	for _, child in ipairs(inst:GetChildren()) do
+		if (child:IsA("Model") or child:IsA("Tool")) and nameMatches(child.Name, pats) then
+			return true
+		end
+	end
+	return false
+end
+
+local function considerInstance(inst)
+	if not (inst:IsA("Model") or inst:IsA("Tool") or inst:IsA("BasePart")) then
+		return
+	end
+
+	local kind, pats
+	if nameMatches(inst.Name, chestPats) then
+		kind, pats = "chest", chestPats
+	elseif nameMatches(inst.Name, fruitPats) then
+		kind, pats = "fruit", fruitPats
+	else
+		return
+	end
+
+	if inst:IsA("Model") then
+		if inst:FindFirstChildOfClass("Humanoid") then
+			return
+		end
+		if hasMatchingChild(inst, pats) then
+			return -- container of matching models, children get tracked instead
+		end
+	end
+
+	if hasTrackedAncestor(inst) or isPlayerOwned(inst) then
+		return
+	end
+
+	tracked[kind][inst] = true
+end
+
+local function startScan()
+	tracked.chest = {}
+	tracked.fruit = {}
+	scanQueue = Workspace:GetDescendants()
+	scanIndex = 1
+end
+
+local function stepScan()
+	local n = #scanQueue
+	if scanIndex > n then
+		return
+	end
+	local last = math.min(scanIndex + SCAN_BUDGET - 1, n)
+	for i = scanIndex, last do
+		local inst = scanQueue[i]
+		if inst.Parent then
+			considerInstance(inst)
+		end
+	end
+	scanIndex = last + 1
+	if scanIndex > n then
+		scanQueue = {}
+		scanIndex = 1
+	end
+end
+
+local function rescan()
+	chestPats = parsePatterns(settings.chestPatterns)
+	fruitPats = parsePatterns(settings.fruitPatterns)
+	startScan()
+	worldScanned = true
+end
+
+chestPats = parsePatterns(settings.chestPatterns)
+fruitPats = parsePatterns(settings.fruitPatterns)
+
+local function primaryPart(inst)
+	if inst:IsA("BasePart") then
+		return inst
+	end
+	if inst:IsA("Tool") then
+		local h = inst:FindFirstChild("Handle")
+		if h and h:IsA("BasePart") then
+			return h
+		end
+	end
+	if inst:IsA("Model") and inst.PrimaryPart then
+		return inst.PrimaryPart
+	end
+	return inst:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function isLive(inst)
+	return inst.Parent ~= nil and inst:IsDescendantOf(Workspace)
+end
+
+-- ESP: players ----------------------------------------------------------------
+
+local espObjects = {}
+
+local function removeEsp(player)
+	local o = espObjects[player]
+	if o then
+		o.highlight:Destroy()
+		o.billboard:Destroy()
+		espObjects[player] = nil
+	end
+end
+
+local function buildEsp(player, char, root)
+	removeEsp(player)
+
+	local highlight = new("Highlight", {
+		Adornee = char,
+		FillColor = Color3.fromRGB(255, 60, 60),
+		OutlineColor = Color3.fromRGB(255, 255, 255),
+		FillTransparency = 0.6,
+		DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+	}, espFolder)
+
+	local billboard = new("BillboardGui", {
+		Adornee = root,
+		AlwaysOnTop = true,
+		Size = UDim2.new(0, 200, 0, 36),
+		StudsOffset = Vector3.new(0, 3.2, 0),
+	}, espFolder)
+
+	local label = new("TextLabel", {
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Code,
+		TextSize = 14,
+		TextColor3 = Color3.fromRGB(255, 255, 255),
+		TextStrokeTransparency = 0.4,
+	}, billboard)
+
+	espObjects[player] = {
+		char = char,
+		highlight = highlight,
+		billboard = billboard,
+		label = label,
+	}
+end
+
+local function updateEsp()
+	if not settings.espEnabled then
+		for player in pairs(espObjects) do
+			removeEsp(player)
+		end
+		return
+	end
+
+	local myRoot = getRoot()
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer then
+			local char = player.Character
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			if char and root then
+				local o = espObjects[player]
+				if not o or o.char ~= char or o.billboard.Adornee ~= root then
+					buildEsp(player, char, root)
+					o = espObjects[player]
+				end
+
+				local dist = myRoot and (myRoot.Position - root.Position).Magnitude or 0
+				local visible = dist <= settings.espMaxDistance
+
+				o.highlight.Enabled = visible
+				o.highlight.FillTransparency = settings.espFill and 0.6 or 1
+				o.billboard.Enabled = visible
+
+				local text = ""
+				if settings.espNames then
+					text = player.DisplayName
+				end
+				if settings.espDistance then
+					text = text .. (text ~= "" and "\n" or "") .. string.format("[%d]", math.floor(dist))
+				end
+				o.label.Text = text
+			else
+				removeEsp(player)
+			end
+		end
+	end
+end
+
+-- ESP: chests / fruits (billboard only, nearest OBJ_ESP_CAP) ------------------
+
+local objEsp = {}
+
+local OBJ_COLORS = {
+	chest = Color3.fromRGB(255, 200, 40),
+	fruit = Color3.fromRGB(255, 120, 200),
+}
+
+local function removeObjEsp(inst)
+	local o = objEsp[inst]
+	if o then
+		o.billboard:Destroy()
+		objEsp[inst] = nil
+	end
+end
+
+local function updateObjectEsp()
+	local myRoot = getRoot()
+	local myPos = myRoot and myRoot.Position
+	local candidates = {}
+
+	local function gather(kind)
+		for inst in pairs(tracked[kind]) do
+			if isLive(inst) then
+				local part = primaryPart(inst)
+				if part then
+					local dist = myPos and (part.Position - myPos).Magnitude or 0
+					if dist <= settings.objMaxDistance then
+						table.insert(candidates, { inst = inst, part = part, dist = dist, kind = kind })
+					end
+				end
+			else
+				tracked[kind][inst] = nil
+			end
+		end
+	end
+
+	if settings.espChests then
+		gather("chest")
+	end
+	if settings.espFruits then
+		gather("fruit")
+	end
+
+	table.sort(candidates, function(a, b)
+		return a.dist < b.dist
+	end)
+
+	local keep = {}
+	for i = 1, math.min(#candidates, OBJ_ESP_CAP) do
+		local c = candidates[i]
+		keep[c.inst] = true
+
+		local o = objEsp[c.inst]
+		if not o or o.part ~= c.part then
+			removeObjEsp(c.inst)
+			local billboard = new("BillboardGui", {
+				Adornee = c.part,
+				AlwaysOnTop = true,
+				Size = UDim2.new(0, 160, 0, 20),
+				StudsOffset = Vector3.new(0, 2.5, 0),
+			}, espFolder)
+			local label = new("TextLabel", {
+				Size = UDim2.new(1, 0, 1, 0),
+				BackgroundTransparency = 1,
+				Font = Enum.Font.Code,
+				TextSize = 13,
+				TextColor3 = OBJ_COLORS[c.kind],
+				TextStrokeTransparency = 0.4,
+			}, billboard)
+			o = { billboard = billboard, label = label, part = c.part }
+			objEsp[c.inst] = o
+		end
+		o.label.Text = string.format("%s [%d]", c.inst.Name, math.floor(c.dist))
+	end
+
+	for inst in pairs(objEsp) do
+		if not keep[inst] then
+			removeObjEsp(inst)
+		end
+	end
+end
+
+local espAccum = 0
+local function stepEsp(dt)
+	espAccum += dt
+	if espAccum < ESP_INTERVAL then
+		return
+	end
+	espAccum = 0
+	updateEsp()
+	updateObjectEsp()
+end
+
+connect(Players.PlayerRemoving, removeEsp)
+
+-- Auto chest --------------------------------------------------------------------
+-- Moves the root toward the nearest tracked chest at collectSpeed studs/s
+-- (noclip is forced while travelling), fires touch if the executor has
+-- firetouchinterest, dwells, then blacklists the chest for COLLECT_REVISIT s.
+
+local function pickChest(rootPos)
+	local now = os.clock()
+	local best, bestDist = nil, nil
+	for inst in pairs(tracked.chest) do
+		if isLive(inst) then
+			local seenAt = collect.visited[inst]
+			if not seenAt or now - seenAt > COLLECT_REVISIT then
+				local part = primaryPart(inst)
+				if part then
+					local d = (part.Position - rootPos).Magnitude
+					if d <= settings.collectRange and (not bestDist or d < bestDist) then
+						best, bestDist = inst, d
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+local function touchChest(inst, root)
+	if not firetouchinterest then
+		return
+	end
+	local parts = {}
+	if inst:IsA("BasePart") then
+		parts[1] = inst
+	else
+		for _, d in ipairs(inst:GetDescendants()) do
+			if d:IsA("BasePart") then
+				parts[#parts + 1] = d
+				if #parts >= 8 then
+					break
+				end
+			end
+		end
+	end
+	for _, p in ipairs(parts) do
+		pcall(function()
+			firetouchinterest(root, p, 0)
+			firetouchinterest(root, p, 1)
+		end)
+	end
+end
+
+local function updateCollect(dt)
+	if not settings.autoChest then
+		collect.target = nil
+		collect.arrivedAt = nil
+		return
+	end
+
+	local root = getRoot()
+	if not root then
+		return
+	end
+
+	local t = collect.target
+	if t and not isLive(t) then
+		collect.target = nil
+		t = nil
+	end
+
+	if not t then
+		t = pickChest(root.Position)
+		collect.target = t
+		collect.arrivedAt = nil
+		collect.touched = false
+	end
+	if not t then
+		return
+	end
+
+	local part = primaryPart(t)
+	local pos = part and part.Position
+	if not pos or pos ~= pos or pos.Magnitude > 1e5 then
+		collect.visited[t] = os.clock()
+		collect.target = nil
+		return
+	end
+
+	local delta = pos - root.Position
+	local dist = delta.Magnitude
+
+	if dist > ARRIVE_DIST then
+		local step = math.min(dist, settings.collectSpeed * dt)
+		root.CFrame = root.CFrame + delta.Unit * step
+		root.AssemblyLinearVelocity = Vector3.zero
+		collect.arrivedAt = nil
+	else
+		root.AssemblyLinearVelocity = Vector3.zero
+		if not collect.arrivedAt then
+			root.CFrame = CFrame.new(pos) * root.CFrame.Rotation
+			collect.arrivedAt = os.clock()
+		end
+		if not collect.touched then
+			touchChest(t, root)
+			collect.touched = true
+		end
+		if os.clock() - collect.arrivedAt >= settings.collectDwell then
+			collect.visited[t] = os.clock()
+			collect.target = nil
+		end
+	end
+end
+
+-- Anti-lag --------------------------------------------------------------------
+-- Disables particles/trails/beams/post effects, flattens materials, hides
+-- decals, drops shadows and render quality. Everything is recorded and restored.
+-- Work is spread over frames (LAG_BUDGET instances per frame).
+
+local FX_CLASSES = {
+	ParticleEmitter = true,
+	Trail = true,
+	Beam = true,
+	Smoke = true,
+	Fire = true,
+	Sparkles = true,
+	BloomEffect = true,
+	BlurEffect = true,
+	ColorCorrectionEffect = true,
+	DepthOfFieldEffect = true,
+	SunRaysEffect = true,
+}
+
+local lag = {
+	mode = "off", -- off | apply | on | restore
+	list = {},
+	index = 1,
+	fx = weak(),
+	parts = weak(),
+	decals = weak(),
+	env = nil,
+}
+
+local function lagProcess(inst)
+	if FX_CLASSES[inst.ClassName] then
+		if lag.fx[inst] == nil then
+			lag.fx[inst] = inst.Enabled
+		end
+		inst.Enabled = false
+	elseif inst:IsA("BasePart") then
+		if
+			not lag.parts[inst]
+			and (inst.Material ~= Enum.Material.SmoothPlastic or inst.Reflectance ~= 0)
+		then
+			local m = inst:FindFirstAncestorOfClass("Model")
+			if not (m and m:FindFirstChildOfClass("Humanoid")) then
+				lag.parts[inst] = { inst.Material, inst.Reflectance }
+				inst.Material = Enum.Material.SmoothPlastic
+				inst.Reflectance = 0
+			end
+		end
+	elseif inst:IsA("Decal") then
+		if lag.decals[inst] == nil then
+			lag.decals[inst] = inst.Transparency
+		end
+		inst.Transparency = 1
+	end
+end
+
+local function lagEnvApply()
+	local terrain = Workspace:FindFirstChildOfClass("Terrain")
+	lag.env = {
+		shadows = Lighting.GlobalShadows,
+		quality = nil,
+		waveSize = terrain and terrain.WaterWaveSize,
+		waveSpeed = terrain and terrain.WaterWaveSpeed,
+		reflectance = terrain and terrain.WaterReflectance,
+	}
+	Lighting.GlobalShadows = false
+	pcall(function()
+		local r = getRbxSettings().Rendering
+		lag.env.quality = r.QualityLevel
+		r.QualityLevel = Enum.QualityLevel.Level01
+	end)
+	if terrain then
+		pcall(function()
+			terrain.WaterWaveSize = 0
+			terrain.WaterWaveSpeed = 0
+			terrain.WaterReflectance = 0
+		end)
+	end
+end
+
+local function lagEnvRestore()
+	local env = lag.env
+	if not env then
+		return
+	end
+	Lighting.GlobalShadows = env.shadows
+	if env.quality then
+		pcall(function()
+			getRbxSettings().Rendering.QualityLevel = env.quality
+		end)
+	end
+	local terrain = Workspace:FindFirstChildOfClass("Terrain")
+	if terrain and env.waveSize ~= nil then
+		pcall(function()
+			terrain.WaterWaveSize = env.waveSize
+			terrain.WaterWaveSpeed = env.waveSpeed
+			terrain.WaterReflectance = env.reflectance
+		end)
+	end
+	lag.env = nil
+end
+
+local function lagRestoreEntry(e)
+	local kind, inst, a, b = e[1], e[2], e[3], e[4]
+	if not inst.Parent then
+		return
+	end
+	if kind == "fx" then
+		inst.Enabled = a
+	elseif kind == "part" then
+		inst.Material = a
+		inst.Reflectance = b
+	elseif kind == "decal" then
+		inst.Transparency = a
+	end
+end
+
+local function lagWork(budget)
+	local n = #lag.list
+	local last = math.min(lag.index + budget - 1, n)
+
+	if lag.mode == "apply" then
+		for i = lag.index, last do
+			local inst = lag.list[i]
+			if inst.Parent then
+				lagProcess(inst)
+			end
+		end
+	elseif lag.mode == "restore" then
+		for i = lag.index, last do
+			lagRestoreEntry(lag.list[i])
+		end
+	else
+		return
+	end
+
+	lag.index = last + 1
+	if lag.index > n then
+		lag.list = {}
+		lag.index = 1
+		lag.mode = (lag.mode == "apply") and "on" or "off"
+	end
+end
+
+local function lagDrain()
+	while lag.mode == "restore" do
+		lagWork(1e9)
+	end
+end
+
+local function lagBegin()
+	lagDrain()
+	if not lag.env then
+		lagEnvApply()
+	end
+	local list = Workspace:GetDescendants()
+	for _, inst in ipairs(Lighting:GetDescendants()) do
+		table.insert(list, inst)
+	end
+	lag.list = list
+	lag.index = 1
+	lag.mode = "apply"
+end
+
+local function lagEnd()
+	local list = {}
+	for inst, v in pairs(lag.fx) do
+		list[#list + 1] = { "fx", inst, v }
+	end
+	for inst, v in pairs(lag.parts) do
+		list[#list + 1] = { "part", inst, v[1], v[2] }
+	end
+	for inst, v in pairs(lag.decals) do
+		list[#list + 1] = { "decal", inst, v }
+	end
+	lag.fx = weak()
+	lag.parts = weak()
+	lag.decals = weak()
+	lag.list = list
+	lag.index = 1
+	lag.mode = "restore"
+	lagEnvRestore()
+end
+
+local function stepLag()
+	if settings.antiLag then
+		if lag.mode == "off" or lag.mode == "restore" then
+			lagBegin()
+		end
+	else
+		if lag.mode == "apply" or lag.mode == "on" then
+			lagEnd()
+		end
+	end
+	if lag.mode == "apply" or lag.mode == "restore" then
+		lagWork(LAG_BUDGET)
+	end
+end
+
+-- Lifecycle -------------------------------------------------------------------
+
+connect(LocalPlayer.CharacterAdded, function()
+	speedApplied = false
+	jumpApplied = false
+	flyBV = nil
+	flyBG = nil
+	collect.target = nil
+	collect.arrivedAt = nil
+	for part in pairs(noclipParts) do
+		noclipParts[part] = nil
+	end
+end)
+
+connect(Workspace.DescendantAdded, function(inst)
+	if worldScanned then
+		considerInstance(inst)
+	end
+	if lag.mode == "apply" or lag.mode == "on" then
+		lagProcess(inst)
+	end
+end)
+
+connect(Workspace.DescendantRemoving, function(inst)
+	tracked.chest[inst] = nil
+	tracked.fruit[inst] = nil
+end)
+
+connect(Lighting.DescendantAdded, function(inst)
+	if lag.mode == "apply" or lag.mode == "on" then
+		lagProcess(inst)
+	end
+end)
+
+-- UI ------------------------------------------------------------------------
+
+local COLOR_BG = Color3.fromRGB(24, 24, 28)
+local COLOR_BAR = Color3.fromRGB(34, 34, 40)
+local COLOR_OFF = Color3.fromRGB(44, 44, 52)
+local COLOR_ON = Color3.fromRGB(50, 130, 90)
+local COLOR_TEXT = Color3.fromRGB(235, 235, 235)
+local COLOR_ACCENT = Color3.fromRGB(90, 140, 255)
+
+local viewport = Workspace.CurrentCamera.ViewportSize
+local winW = math.min(320, viewport.X - 20)
+local winH = math.min(380, viewport.Y - 40)
+
+local main = new("Frame", {
+	Name = "main",
+	Size = UDim2.new(0, winW, 0, winH),
+	Position = UDim2.new(0.5, -winW / 2, 0.5, -winH / 2),
+	BackgroundColor3 = COLOR_BG,
+	BorderSizePixel = 0,
+	Active = true,
+}, screenGui)
+new("UICorner", { CornerRadius = UDim.new(0, 8) }, main)
+
+local titleBar = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 30),
+	BackgroundColor3 = COLOR_BAR,
+	BorderSizePixel = 0,
+}, main)
+new("UICorner", { CornerRadius = UDim.new(0, 8) }, titleBar)
+local titleLabel = new("TextLabel", {
+	Size = UDim2.new(1, -10, 1, 0),
+	Position = UDim2.new(0, 10, 0, 0),
+	BackgroundTransparency = 1,
+	Font = Enum.Font.Code,
+	TextSize = 14,
+	TextColor3 = COLOR_TEXT,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Text = "olliE menu  [INSERT / ≡]",
+}, titleBar)
+
+-- window dragging (mouse + touch)
+do
+	local dragging = false
+	local dragStart, startPos
+
+	connect(titleBar.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = main.Position
+		end
+	end)
+	connect(UserInputService.InputChanged, function(input)
+		if
+			dragging
+			and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch)
+		then
+			local delta = input.Position - dragStart
+			main.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+	connect(UserInputService.InputEnded, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+end
+
+-- floating toggle button: tap = show/hide menu, drag = move the button
+do
+	local toggleBtn = new("TextButton", {
+		Name = "toggle",
+		Size = UDim2.new(0, 46, 0, 46),
+		Position = UDim2.new(0, 12, 0.5, -23),
+		BackgroundColor3 = COLOR_BAR,
+		BorderSizePixel = 0,
+		Font = Enum.Font.Code,
+		TextSize = 22,
+		TextColor3 = COLOR_TEXT,
+		Text = "≡",
+		AutoButtonColor = false,
+		ZIndex = 10,
+	}, screenGui)
+	new("UICorner", { CornerRadius = UDim.new(1, 0) }, toggleBtn)
+	new("UIStroke", { Color = COLOR_ACCENT, Thickness = 2 }, toggleBtn)
+
+	local DRAG_THRESHOLD = 8
+	local pressed = false
+	local moved = false
+	local dragStart, startPos
+
+	connect(toggleBtn.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			pressed = true
+			moved = false
+			dragStart = input.Position
+			startPos = toggleBtn.Position
+		end
+	end)
+	connect(UserInputService.InputChanged, function(input)
+		if
+			pressed
+			and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch)
+		then
+			local delta = input.Position - dragStart
+			if moved or delta.Magnitude > DRAG_THRESHOLD then
+				moved = true
+				toggleBtn.Position = UDim2.new(
+					startPos.X.Scale,
+					startPos.X.Offset + delta.X,
+					startPos.Y.Scale,
+					startPos.Y.Offset + delta.Y
+				)
+			end
+		end
+	end)
+	connect(UserInputService.InputEnded, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if pressed and not moved then
+				main.Visible = not main.Visible
+			end
+			pressed = false
+			moved = false
+		end
+	end)
+end
+
+local tabBar = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 28),
+	Position = UDim2.new(0, 0, 0, 30),
+	BackgroundTransparency = 1,
+}, main)
+
+local pageHolder = new("Frame", {
+	Size = UDim2.new(1, 0, 1, -62),
+	Position = UDim2.new(0, 0, 0, 62),
+	BackgroundTransparency = 1,
+}, main)
+
+local pages = {}
+local tabButtons = {}
+local TAB_COUNT = 5
+
+local function selectTab(name)
+	for tabName, page in pairs(pages) do
+		page.Visible = (tabName == name)
+		tabButtons[tabName].BackgroundColor3 = (tabName == name) and COLOR_ACCENT or COLOR_BAR
+	end
+end
+
+local function addTab(name, index)
+	local btn = new("TextButton", {
+		Size = UDim2.new(1 / TAB_COUNT, -4, 1, -4),
+		Position = UDim2.new((index - 1) / TAB_COUNT, 2, 0, 2),
+		BackgroundColor3 = COLOR_BAR,
+		BorderSizePixel = 0,
+		Font = Enum.Font.Code,
+		TextSize = 12,
+		TextColor3 = COLOR_TEXT,
+		Text = name,
+		AutoButtonColor = false,
+	}, tabBar)
+	new("UICorner", { CornerRadius = UDim.new(0, 5) }, btn)
+
+	local page = new("ScrollingFrame", {
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 4,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		Visible = false,
+	}, pageHolder)
+	new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, page)
+	new("UIPadding", {
+		PaddingLeft = UDim.new(0, 8),
+		PaddingRight = UDim.new(0, 12),
+		PaddingTop = UDim.new(0, 6),
+		PaddingBottom = UDim.new(0, 6),
+	}, page)
+
+	pages[name] = page
+	tabButtons[name] = btn
+	btn.MouseButton1Click:Connect(function()
+		selectTab(name)
+	end)
+	return page
+end
+
+local function refreshAll()
+	for _, fn in ipairs(refreshers) do
+		fn()
+	end
+end
+
+local function addToggle(page, label, key)
+	local btn = new("TextButton", {
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundColor3 = COLOR_OFF,
+		BorderSizePixel = 0,
+		Font = Enum.Font.Code,
+		TextSize = 14,
+		TextColor3 = COLOR_TEXT,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		AutoButtonColor = false,
+	}, page)
+	new("UICorner", { CornerRadius = UDim.new(0, 5) }, btn)
+
+	local function refresh()
+		local on = settings[key]
+		btn.Text = string.format("  %s: %s", label, on and "ON" or "OFF")
+		btn.BackgroundColor3 = on and COLOR_ON or COLOR_OFF
+	end
+	table.insert(refreshers, refresh)
+	refresh()
+
+	btn.MouseButton1Click:Connect(function()
+		settings[key] = not settings[key]
+		refresh()
+	end)
+end
+
+local function addSlider(page, label, key, min, max, step)
+	local frame = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 44),
+		BackgroundColor3 = COLOR_OFF,
+		BorderSizePixel = 0,
+	}, page)
+	new("UICorner", { CornerRadius = UDim.new(0, 5) }, frame)
+
+	local text = new("TextLabel", {
+		Size = UDim2.new(1, -10, 0, 20),
+		Position = UDim2.new(0, 8, 0, 3),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Code,
+		TextSize = 14,
+		TextColor3 = COLOR_TEXT,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, frame)
+
+	local bar = new("Frame", {
+		Size = UDim2.new(1, -20, 0, 8),
+		Position = UDim2.new(0, 10, 0, 28),
+		BackgroundColor3 = COLOR_BG,
+		BorderSizePixel = 0,
+	}, frame)
+	new("UICorner", { CornerRadius = UDim.new(0, 4) }, bar)
+
+	local fill = new("Frame", {
+		Size = UDim2.new(0, 0, 1, 0),
+		BackgroundColor3 = COLOR_ACCENT,
+		BorderSizePixel = 0,
+	}, bar)
+	new("UICorner", { CornerRadius = UDim.new(0, 4) }, fill)
+
+	local function refresh()
+		local v = settings[key]
+		text.Text = string.format("%s: %s", label, tostring(v))
+		fill.Size = UDim2.new(math.clamp((v - min) / (max - min), 0, 1), 0, 1, 0)
+	end
+	table.insert(refreshers, refresh)
+	refresh()
+
+	local dragging = false
+	local function setFromX(x)
+		local rel = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+		local v = min + (max - min) * rel
+		v = math.floor(v / step + 0.5) * step
+		v = tonumber(string.format("%.2f", v))
+		settings[key] = math.clamp(v, min, max)
+		refresh()
+	end
+
+	bar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			setFromX(input.Position.X)
+		end
+	end)
+	connect(UserInputService.InputChanged, function(input)
+		if
+			dragging
+			and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch)
+		then
+			setFromX(input.Position.X)
+		end
+	end)
+	connect(UserInputService.InputEnded, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+end
+
+local function addTextBox(page, label, key, onChange)
+	local frame = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 52),
+		BackgroundColor3 = COLOR_OFF,
+		BorderSizePixel = 0,
+	}, page)
+	new("UICorner", { CornerRadius = UDim.new(0, 5) }, frame)
+
+	new("TextLabel", {
+		Size = UDim2.new(1, -10, 0, 20),
+		Position = UDim2.new(0, 8, 0, 3),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Code,
+		TextSize = 14,
+		TextColor3 = COLOR_TEXT,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = label,
+	}, frame)
+
+	local box = new("TextBox", {
+		Size = UDim2.new(1, -16, 0, 22),
+		Position = UDim2.new(0, 8, 0, 26),
+		BackgroundColor3 = COLOR_BG,
+		BorderSizePixel = 0,
+		Font = Enum.Font.Code,
+		TextSize = 13,
+		TextColor3 = COLOR_TEXT,
+		PlaceholderText = "name, name, ...",
+		ClearTextOnFocus = false,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = "",
+	}, frame)
+	new("UICorner", { CornerRadius = UDim.new(0, 4) }, box)
+
+	local function refresh()
+		box.Text = tostring(settings[key])
+	end
+	table.insert(refreshers, refresh)
+	refresh()
+
+	box.FocusLost:Connect(function()
+		settings[key] = box.Text
+		onChange()
+	end)
+end
+
+local function addButton(page, label, callback)
+	local btn = new("TextButton", {
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundColor3 = COLOR_BAR,
+		BorderSizePixel = 0,
+		Font = Enum.Font.Code,
+		TextSize = 14,
+		TextColor3 = COLOR_TEXT,
+		Text = label,
+		AutoButtonColor = true,
+	}, page)
+	new("UICorner", { CornerRadius = UDim.new(0, 5) }, btn)
+	btn.MouseButton1Click:Connect(callback)
+	return btn
+end
+
+local function addNote(page, height)
+	return new("TextLabel", {
+		Size = UDim2.new(1, 0, 0, height),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Code,
+		TextSize = 13,
+		TextColor3 = COLOR_TEXT,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		Text = "",
+	}, page)
+end
+
+-- Tabs ----------------------------------------------------------------------
+
+local espPage = addTab("ESP", 1)
+local movePage = addTab("MOVE", 2)
+local farmPage = addTab("FARM", 3)
+local miscPage = addTab("MISC", 4)
+local configPage = addTab("CONFIG", 5)
+
+addToggle(espPage, "Players", "espEnabled")
+addToggle(espPage, "Names", "espNames")
+addToggle(espPage, "Distance", "espDistance")
+addToggle(espPage, "Fill", "espFill")
+addSlider(espPage, "Player range", "espMaxDistance", 100, 5000, 50)
+addToggle(espPage, "Chests", "espChests")
+addToggle(espPage, "Fruits", "espFruits")
+addSlider(espPage, "Object range", "objMaxDistance", 100, 10000, 100)
+
+addToggle(movePage, "Fly", "flyEnabled")
+addSlider(movePage, "Fly speed", "flySpeed", 10, 300, 5)
+addToggle(movePage, "Infinite jump", "infJump")
+addToggle(movePage, "High jump", "highJump")
+addSlider(movePage, "Jump power", "jumpPower", 50, 400, 5)
+addToggle(movePage, "Speed", "speedEnabled")
+addSlider(movePage, "Walk speed", "walkSpeed", 16, 300, 2)
+addToggle(movePage, "CFrame boost", "cframeSpeed")
+addSlider(movePage, "Boost studs/s", "cframeBoost", 10, 200, 5)
+addToggle(movePage, "Noclip", "noclip")
+
+local farmStatus = addNote(farmPage, 36)
+farmStatus.Text = "scan starts when a chest/fruit feature is first enabled"
+
+addToggle(farmPage, "Auto chest", "autoChest")
+addSlider(farmPage, "Collect speed", "collectSpeed", 50, 600, 10)
+addSlider(farmPage, "Collect range", "collectRange", 200, 10000, 100)
+addSlider(farmPage, "Dwell (s)", "collectDwell", 0.1, 2, 0.1)
+addTextBox(farmPage, "Chest names", "chestPatterns", rescan)
+addTextBox(farmPage, "Fruit names", "fruitPatterns", rescan)
+addButton(farmPage, "Rescan", rescan)
+addButton(farmPage, "Print found (console)", function()
+	local counts = { chest = 0, fruit = 0 }
+	for kind, set in pairs(tracked) do
+		for inst in pairs(set) do
+			counts[kind] += 1
+			print(string.format("[olliE] %s: %s (%s)", kind, inst:GetFullName(), inst.ClassName))
+		end
+	end
+	farmStatus.Text = string.format("chests: %d  fruits: %d  (paths in console)", counts.chest, counts.fruit)
+end)
+addButton(farmPage, "Print Workspace roots", function()
+	for _, child in ipairs(Workspace:GetChildren()) do
+		print(string.format("[olliE] %s: %s", child.ClassName, child.Name))
+	end
+	farmStatus.Text = "Workspace root names printed to console"
+end)
+
+addToggle(miscPage, "Anti-lag", "antiLag")
+local miscNote = addNote(miscPage, 60)
+miscNote.Text = "Particles/post effects off, flat materials, decals hidden, shadows off, quality lowered. Turning it off restores everything."
+
+local status = addNote(configPage, 36)
+
+local function saveConfig()
+	if not writefile then
+		status.Text = "writefile not available in this environment"
+		return
+	end
+	local ok, err = pcall(function()
+		writefile(CONFIG_FILE, HttpService:JSONEncode(settings))
+	end)
+	status.Text = ok and ("saved: " .. CONFIG_FILE) or ("save failed: " .. tostring(err))
+end
+
+local function loadConfig()
+	if not (readfile and isfile) then
+		status.Text = "readfile/isfile not available in this environment"
+		return
+	end
+	local okExists, exists = pcall(isfile, CONFIG_FILE)
+	if not okExists or not exists then
+		status.Text = "no config file: " .. CONFIG_FILE
+		return
+	end
+	local ok, decoded = pcall(function()
+		return HttpService:JSONDecode(readfile(CONFIG_FILE))
+	end)
+	if not ok or type(decoded) ~= "table" then
+		status.Text = "load failed: bad JSON"
+		return
+	end
+	for k, v in pairs(settings) do
+		if type(decoded[k]) == type(v) then
+			settings[k] = decoded[k]
+		end
+	end
+	chestPats = parsePatterns(settings.chestPatterns)
+	fruitPats = parsePatterns(settings.fruitPatterns)
+	if worldScanned then
+		rescan()
+	end
+	refreshAll()
+	status.Text = "loaded: " .. CONFIG_FILE
+end
+
+local function unload()
+	settings.espEnabled = false
+	settings.espChests = false
+	settings.espFruits = false
+	settings.flyEnabled = false
+	settings.noclip = false
+	settings.speedEnabled = false
+	settings.cframeSpeed = false
+	settings.highJump = false
+	settings.infJump = false
+	settings.autoChest = false
+	settings.antiLag = false
+
+	applyMovement()
+	unbindHumanoid()
+	stopFly()
+	restoreNoclip()
+	collect.target = nil
+
+	for player in pairs(espObjects) do
+		removeEsp(player)
+	end
+	for inst in pairs(objEsp) do
+		removeObjEsp(inst)
+	end
+
+	if lag.mode == "apply" or lag.mode == "on" then
+		lagEnd()
+	end
+	lagDrain()
+
+	for _, c in ipairs(connections) do
+		c:Disconnect()
+	end
+	table.clear(connections)
+	screenGui:Destroy()
+end
+
+addButton(configPage, "Save config", saveConfig)
+addButton(configPage, "Load config", loadConfig)
+addButton(configPage, "Unload", unload)
+
+selectTab("ESP")
+
+connect(UserInputService.InputBegan, function(input, processed)
+	if processed then
+		return
+	end
+	if input.KeyCode == MENU_KEY then
+		main.Visible = not main.Visible
+	end
+end)
+
+-- Main loops ------------------------------------------------------------------
+
+local fpsFrames, fpsTime = 0, 0
+
+connect(RunService.Stepped, function()
+	applyMovement()
+	updateNoclip()
+end)
+
+connect(RunService.Heartbeat, function(dt)
+	applyMovement()
+	updateCFrameSpeed(dt)
+end)
+
+connect(RunService.RenderStepped, function(dt)
+	if (settings.espChests or settings.espFruits or settings.autoChest) and not worldScanned then
+		rescan()
+	end
+	stepScan()
+	updateFly()
+	updateCollect(dt)
+	stepEsp(dt)
+	stepLag()
+
+	fpsFrames += 1
+	fpsTime += dt
+	if fpsTime >= 0.5 then
+		if main.Visible then
+			titleLabel.Text = string.format("olliE menu  [INSERT / ≡]  %d fps", math.floor(fpsFrames / fpsTime + 0.5))
+		end
+		fpsFrames, fpsTime = 0, 0
+	end
+end)
