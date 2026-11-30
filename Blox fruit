@@ -23,6 +23,28 @@ local LAG_BUDGET = 600 -- instances processed per frame by anti-lag
 local COLLECT_REVISIT = 90 -- seconds before a visited chest is retried
 local ARRIVE_DIST = 3 -- studs
 
+-- [kind: Instance.Name | build: unknown | source: user message "WaterBase-Plane" | not verified live]
+local WATER_PLANE_NAME = "WaterBase-Plane"
+local WATER_DROP_TOLERANCE = 4 -- studs below the platform top before it is dropped
+local WATER_PLATFORM_SIZE = Vector3.new(24, 1, 24)
+
+-- [kind: fruit names | build: unknown | source: user image "All the fruits in blox fruits", 39 entries, spelling as shown | not verified live]
+local FRUITS = {
+	"Rocket", "Spin", "Chop", "Spring", "Bomb",
+	"Smoke", "Spike", "Flame", "Falcon", "Ice",
+	"Sand", "Dark", "Diamond", "Light", "Rubber", "Barrier",
+	"Ghost", "Magma", "Quake", "Buddha", "Love", "Spider",
+	"Sound", "Pheonix", "Portal", "Rumble", "Pain", "Blizzard",
+	"Gravity", "Mamoth", "T-rex", "Dough", "Shadow", "Venom",
+	"Control", "Spirit", "Dragon", "Leopard", "Kitsune",
+}
+
+-- [kind: spelling aliases | build: unknown | source: assumption, standard spellings of two image entries | unverified]
+local FRUIT_ALIASES = {
+	phoenix = "Pheonix",
+	mammoth = "Mamoth",
+}
+
 local settings = {
 	espEnabled = false,
 	espNames = true,
@@ -32,12 +54,11 @@ local settings = {
 
 	espChests = false,
 	espFruits = false,
+	fruitLooseMatch = false,
 	objMaxDistance = 3000,
 
 	-- [kind: Instance.Name substring, comma separated | build: unknown | source: assumption, no dump given | unverified]
 	chestPatterns = "chest",
-	-- [kind: Instance.Name substring, comma separated | build: unknown | source: assumption, no dump given | unverified]
-	fruitPatterns = "fruit",
 
 	flyEnabled = false,
 	flySpeed = 60,
@@ -49,6 +70,9 @@ local settings = {
 	cframeSpeed = false,
 	cframeBoost = 40,
 	noclip = false,
+
+	waterWalk = false,
+	waterOffset = 0,
 
 	autoChest = false,
 	collectSpeed = 200,
@@ -368,12 +392,52 @@ connect(UserInputService.JumpRequest, function()
 	end
 end)
 
--- World tracking (chests / fruits) --------------------------------------------
--- Name-substring match, cached via DescendantAdded/Removing, initial scan is
--- budgeted per frame so a big map does not freeze the client.
+-- Fruit name matching -----------------------------------------------------------
+-- Exact match against FRUITS after normalising (lowercase, letters/digits only,
+-- optional leading/trailing "fruit"). "Rocket Fruit", "Rocket-Fruit", "Rocket"
+-- all resolve to "Rocket"; "Rice" or "Lighting" never resolve to anything.
 
-local chestPats, fruitPats = {}, {}
-local tracked = { chest = {}, fruit = {} } -- [kind][instance] = true
+local function normalizeName(name)
+	return (string.gsub(string.lower(name), "[^%w]", ""))
+end
+
+local FRUIT_LOOKUP = {}
+for _, fruitName in ipairs(FRUITS) do
+	FRUIT_LOOKUP[normalizeName(fruitName)] = fruitName
+end
+for alias, target in pairs(FRUIT_ALIASES) do
+	FRUIT_LOOKUP[alias] = target
+end
+
+local function fruitMatch(name)
+	local n = normalizeName(name)
+	local marked = false
+	if #n > 5 and string.sub(n, -5) == "fruit" then
+		n = string.sub(n, 1, -6)
+		marked = true
+	elseif #n > 5 and string.sub(n, 1, 5) == "fruit" then
+		n = string.sub(n, 6)
+		marked = true
+	end
+	return FRUIT_LOOKUP[n], marked
+end
+
+-- A bare name ("Sand", "Light") is accepted only on a Tool, or on anything when
+-- "Loose name match" is on. A name carrying the word "fruit" is always accepted.
+local function fruitOf(inst)
+	local fruitName, marked = fruitMatch(inst.Name)
+	if fruitName and (marked or inst:IsA("Tool") or settings.fruitLooseMatch) then
+		return fruitName
+	end
+	return nil
+end
+
+-- World tracking (chests / fruits / water plane) --------------------------------
+-- Cached via DescendantAdded/Removing, initial scan is budgeted per frame so a
+-- big map does not freeze the client.
+
+local chestPats = {}
+local tracked = { chest = {}, fruit = {}, water = {} } -- [kind][instance] = true
 local scanQueue, scanIndex = {}, 1
 local worldScanned = false
 
@@ -398,6 +462,14 @@ local function nameMatches(name, pats)
 	return false
 end
 
+local function chestTest(inst)
+	return nameMatches(inst.Name, chestPats)
+end
+
+local function fruitTest(inst)
+	return fruitOf(inst) ~= nil
+end
+
 local function hasTrackedAncestor(inst)
 	local cur = inst.Parent
 	while cur and cur ~= Workspace do
@@ -420,9 +492,9 @@ local function isPlayerOwned(inst)
 	return false
 end
 
-local function hasMatchingChild(inst, pats)
+local function hasMatchingChild(inst, test)
 	for _, child in ipairs(inst:GetChildren()) do
-		if (child:IsA("Model") or child:IsA("Tool")) and nameMatches(child.Name, pats) then
+		if (child:IsA("Model") or child:IsA("Tool")) and test(child) then
 			return true
 		end
 	end
@@ -434,11 +506,16 @@ local function considerInstance(inst)
 		return
 	end
 
-	local kind, pats
-	if nameMatches(inst.Name, chestPats) then
-		kind, pats = "chest", chestPats
-	elseif nameMatches(inst.Name, fruitPats) then
-		kind, pats = "fruit", fruitPats
+	if inst:IsA("BasePart") and inst.Name == WATER_PLANE_NAME then
+		tracked.water[inst] = true
+		return
+	end
+
+	local kind, test
+	if fruitOf(inst) then
+		kind, test = "fruit", fruitTest
+	elseif nameMatches(inst.Name, chestPats) then
+		kind, test = "chest", chestTest
 	else
 		return
 	end
@@ -447,7 +524,7 @@ local function considerInstance(inst)
 		if inst:FindFirstChildOfClass("Humanoid") then
 			return
 		end
-		if hasMatchingChild(inst, pats) then
+		if hasMatchingChild(inst, test) then
 			return -- container of matching models, children get tracked instead
 		end
 	end
@@ -462,6 +539,7 @@ end
 local function startScan()
 	tracked.chest = {}
 	tracked.fruit = {}
+	tracked.water = {}
 	scanQueue = Workspace:GetDescendants()
 	scanIndex = 1
 end
@@ -487,13 +565,11 @@ end
 
 local function rescan()
 	chestPats = parsePatterns(settings.chestPatterns)
-	fruitPats = parsePatterns(settings.fruitPatterns)
 	startScan()
 	worldScanned = true
 end
 
 chestPats = parsePatterns(settings.chestPatterns)
-fruitPats = parsePatterns(settings.fruitPatterns)
 
 local function primaryPart(inst)
 	if inst:IsA("BasePart") then
@@ -680,7 +756,12 @@ local function updateObjectEsp()
 			o = { billboard = billboard, label = label, part = c.part }
 			objEsp[c.inst] = o
 		end
-		o.label.Text = string.format("%s [%d]", c.inst.Name, math.floor(c.dist))
+
+		local shown = c.inst.Name
+		if c.kind == "fruit" then
+			shown = fruitOf(c.inst) or shown
+		end
+		o.label.Text = string.format("%s [%d]", shown, math.floor(c.dist))
 	end
 
 	for inst in pairs(objEsp) do
@@ -702,6 +783,130 @@ local function stepEsp(dt)
 end
 
 connect(Players.PlayerRemoving, removeEsp)
+
+-- Water walk ------------------------------------------------------------------
+-- Two layers, both anchored to WATER_PLANE_NAME:
+--   1. the plane itself gets CanCollide = true (original value restored on off)
+--   2. an invisible platform follows the root at (plane top + waterOffset), so
+--      the walk height can be tuned when the plane top is not the surface.
+-- The plane top is computed as Position.Y + Size.Y / 2 (rotation ignored).
+
+local waterOriginal = weak()
+local waterPlatform = nil
+local waterStatus = nil
+local waterStatusText = ""
+
+local function setWaterStatus(text)
+	if waterStatus and text ~= waterStatusText then
+		waterStatusText = text
+		waterStatus.Text = text
+	end
+end
+
+local function restoreWater()
+	for part, was in pairs(waterOriginal) do
+		if part.Parent then
+			part.CanCollide = was
+		end
+		waterOriginal[part] = nil
+	end
+end
+
+local function removeWaterPlatform()
+	if waterPlatform then
+		waterPlatform:Destroy()
+		waterPlatform = nil
+	end
+end
+
+local function nearestWaterTop(pos)
+	local bestTop, bestDist, count = nil, nil, 0
+	for part in pairs(tracked.water) do
+		if isLive(part) then
+			count += 1
+			local d = (part.Position - pos).Magnitude
+			if not bestDist or d < bestDist then
+				bestDist = d
+				bestTop = part.Position.Y + part.Size.Y / 2
+			end
+		else
+			tracked.water[part] = nil
+		end
+	end
+	return bestTop, count
+end
+
+local function feetHeight(root, hum)
+	local legs = (hum.RigType == Enum.HumanoidRigType.R6) and 2 or hum.HipHeight
+	return root.Position.Y - root.Size.Y / 2 - legs
+end
+
+local function updateWaterWalk()
+	if not settings.waterWalk then
+		restoreWater()
+		removeWaterPlatform()
+		return
+	end
+
+	for part in pairs(tracked.water) do
+		if isLive(part) then
+			if waterOriginal[part] == nil then
+				waterOriginal[part] = part.CanCollide
+			end
+			if not part.CanCollide then
+				part.CanCollide = true
+			end
+		end
+	end
+
+	local root, hum = getRoot(), getHumanoid()
+	if not root or not hum then
+		removeWaterPlatform()
+		return
+	end
+
+	local baseTop, count = nearestWaterTop(root.Position)
+	if not baseTop then
+		removeWaterPlatform()
+		setWaterStatus(WATER_PLANE_NAME .. ": not found (0)")
+		return
+	end
+
+	local topY = baseTop + settings.waterOffset
+	if feetHeight(root, hum) < topY - WATER_DROP_TOLERANCE then
+		removeWaterPlatform()
+		setWaterStatus(
+			string.format("%s: %d found, platform hidden (feet below Y=%.1f)", WATER_PLANE_NAME, count, topY)
+		)
+		return
+	end
+
+	if not waterPlatform or waterPlatform.Parent ~= Workspace then
+		removeWaterPlatform()
+		waterPlatform = new("Part", {
+			Name = "olliE_water",
+			Anchored = true,
+			CanCollide = true,
+			CanTouch = false,
+			CanQuery = false,
+			CastShadow = false,
+			Transparency = 1,
+			Size = WATER_PLATFORM_SIZE,
+		}, Workspace)
+	end
+	waterPlatform.CFrame = CFrame.new(root.Position.X, topY - WATER_PLATFORM_SIZE.Y / 2, root.Position.Z)
+
+	setWaterStatus(
+		string.format(
+			"%s: %d found, platform top Y=%.1f (plane top %.1f, offset %.1f)",
+			WATER_PLANE_NAME,
+			count,
+			topY,
+			baseTop,
+			settings.waterOffset
+		)
+	)
+end
 
 -- Auto chest --------------------------------------------------------------------
 -- Moves the root toward the nearest tracked chest at collectSpeed studs/s
@@ -1038,6 +1243,7 @@ end)
 connect(Workspace.DescendantRemoving, function(inst)
 	tracked.chest[inst] = nil
 	tracked.fruit[inst] = nil
+	tracked.water[inst] = nil
 end)
 
 connect(Lighting.DescendantAdded, function(inst)
@@ -1246,7 +1452,7 @@ local function refreshAll()
 	end
 end
 
-local function addToggle(page, label, key)
+local function addToggle(page, label, key, onChange)
 	local btn = new("TextButton", {
 		Size = UDim2.new(1, 0, 0, 30),
 		BackgroundColor3 = COLOR_OFF,
@@ -1270,6 +1476,9 @@ local function addToggle(page, label, key)
 	btn.MouseButton1Click:Connect(function()
 		settings[key] = not settings[key]
 		refresh()
+		if onChange then
+			onChange()
+		end
 	end)
 end
 
@@ -1435,7 +1644,8 @@ addToggle(espPage, "Distance", "espDistance")
 addToggle(espPage, "Fill", "espFill")
 addSlider(espPage, "Player range", "espMaxDistance", 100, 5000, 50)
 addToggle(espPage, "Chests", "espChests")
-addToggle(espPage, "Fruits", "espFruits")
+addToggle(espPage, "Fruits (39 listed)", "espFruits")
+addToggle(espPage, "Loose name match", "fruitLooseMatch", rescan)
 addSlider(espPage, "Object range", "objMaxDistance", 100, 10000, 100)
 
 addToggle(movePage, "Fly", "flyEnabled")
@@ -1448,26 +1658,46 @@ addSlider(movePage, "Walk speed", "walkSpeed", 16, 300, 2)
 addToggle(movePage, "CFrame boost", "cframeSpeed")
 addSlider(movePage, "Boost studs/s", "cframeBoost", 10, 200, 5)
 addToggle(movePage, "Noclip", "noclip")
+addToggle(movePage, "Water walk", "waterWalk")
+addSlider(movePage, "Water Y offset", "waterOffset", -60, 60, 0.5)
+addButton(movePage, "Water: calibrate to feet", function()
+	local root, hum = getRoot(), getHumanoid()
+	if not root or not hum then
+		return
+	end
+	local baseTop = nearestWaterTop(root.Position)
+	if not baseTop then
+		setWaterStatus(WATER_PLANE_NAME .. ": not found, enable Water walk first")
+		return
+	end
+	settings.waterOffset = math.clamp(feetHeight(root, hum) - baseTop, -60, 60)
+	refreshAll()
+end)
+waterStatus = addNote(movePage, 54)
 
 local farmStatus = addNote(farmPage, 36)
-farmStatus.Text = "scan starts when a chest/fruit feature is first enabled"
+farmStatus.Text = "scan starts when a chest/fruit/water feature is first enabled"
 
 addToggle(farmPage, "Auto chest", "autoChest")
 addSlider(farmPage, "Collect speed", "collectSpeed", 50, 600, 10)
 addSlider(farmPage, "Collect range", "collectRange", 200, 10000, 100)
 addSlider(farmPage, "Dwell (s)", "collectDwell", 0.1, 2, 0.1)
 addTextBox(farmPage, "Chest names", "chestPatterns", rescan)
-addTextBox(farmPage, "Fruit names", "fruitPatterns", rescan)
 addButton(farmPage, "Rescan", rescan)
 addButton(farmPage, "Print found (console)", function()
-	local counts = { chest = 0, fruit = 0 }
+	local counts = { chest = 0, fruit = 0, water = 0 }
 	for kind, set in pairs(tracked) do
 		for inst in pairs(set) do
 			counts[kind] += 1
 			print(string.format("[olliE] %s: %s (%s)", kind, inst:GetFullName(), inst.ClassName))
 		end
 	end
-	farmStatus.Text = string.format("chests: %d  fruits: %d  (paths in console)", counts.chest, counts.fruit)
+	farmStatus.Text = string.format(
+		"chests: %d  fruits: %d  water planes: %d  (paths in console)",
+		counts.chest,
+		counts.fruit,
+		counts.water
+	)
 end)
 addButton(farmPage, "Print Workspace roots", function()
 	for _, child in ipairs(Workspace:GetChildren()) do
@@ -1516,7 +1746,6 @@ local function loadConfig()
 		end
 	end
 	chestPats = parsePatterns(settings.chestPatterns)
-	fruitPats = parsePatterns(settings.fruitPatterns)
 	if worldScanned then
 		rescan()
 	end
@@ -1535,12 +1764,15 @@ local function unload()
 	settings.highJump = false
 	settings.infJump = false
 	settings.autoChest = false
+	settings.waterWalk = false
 	settings.antiLag = false
 
 	applyMovement()
 	unbindHumanoid()
 	stopFly()
 	restoreNoclip()
+	restoreWater()
+	removeWaterPlatform()
 	collect.target = nil
 
 	for player in pairs(espObjects) do
@@ -1584,6 +1816,7 @@ local fpsFrames, fpsTime = 0, 0
 connect(RunService.Stepped, function()
 	applyMovement()
 	updateNoclip()
+	updateWaterWalk()
 end)
 
 connect(RunService.Heartbeat, function(dt)
@@ -1592,7 +1825,10 @@ connect(RunService.Heartbeat, function(dt)
 end)
 
 connect(RunService.RenderStepped, function(dt)
-	if (settings.espChests or settings.espFruits or settings.autoChest) and not worldScanned then
+	if
+		(settings.espChests or settings.espFruits or settings.autoChest or settings.waterWalk)
+		and not worldScanned
+	then
 		rescan()
 	end
 	stepScan()
