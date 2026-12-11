@@ -55,6 +55,11 @@ local CFG = {
 	-- Tự cập nhật khi bạn đánh tay 1 lần (hook bắt arg 4 từ lệnh gọi của chính bạn).
 	HitToken = "196efcdb",
 
+	-- Auto chặt cây (chỉnh theo cấu trúc gọn, tránh kẹt cây)
+	ChopRadius = 150,      -- bán kính tìm cây gần bạn
+	ChopHeight = 3,        -- độ cao lệch so với tâm cây khi chặt
+	ChopHits = 4,          -- số nhịp đánh mỗi lần tới cây
+
 	-- Gom quái (bật/tắt riêng): chỉ quái cách BẠN không quá GatherRange studs
 	GatherCount = 5,
 	GatherRange = 60,      -- chưa calibrate, trần cứng 150
@@ -66,15 +71,16 @@ local CFG = {
 local state = {
 	Fly = false, Speed = false, HighJump = false, InfJump = false,
 	Noclip = false, ESP = false, Aimbot = false, AutoChest = false, WaterWalk = false,
-	AutoFarm = false, Gather = false,
+	AutoFarm = false, AutoChop = false, Gather = false,
 }
 
 local held = { Up = false, Down = false, Aim = false }
 local gotoTarget = nil
-local chestGoal = nil   -- Vector3 đích khi auto rương / auto nhiệm vụ đang bay
+local chestGoal = nil   -- Vector3 đích khi auto rương / auto nhiệm vụ / auto farm / auto chop đang bay
 local autoGoalSpeed = nil -- nil = dùng ChestFlySpeed
-local autoFacePos = nil   -- điểm nhân vật quay mặt về (chỉ dùng khi farm)
+local autoFacePos = nil   -- điểm nhân vật quay mặt về
 local questBusy = false
+local chopBusy = false
 local selectedWeapon = nil -- tên tool người chơi chọn để đánh
 local onGotoChanged = function() end
 
@@ -163,8 +169,6 @@ local function updateFly()
 end
 
 -- ===== SPEED / JUMP =====
--- Speed: đặt WalkSpeed mỗi frame; nếu game ghi đè về thấp thì bù bằng dịch CFrame theo MoveDirection.
--- Jump: đặt JumpPower/JumpHeight mỗi frame; thêm xung vận tốc Y lúc nhảy phòng khi game ghi đè.
 local function jumpPower() return math.sqrt(2 * workspace.Gravity * CFG.JumpHeight) end
 
 local prev = { Speed = false, HighJump = false }
@@ -227,7 +231,7 @@ local function updateNoclip()
 end
 
 -- ===== ĐI TRÊN NƯỚC: bật va chạm cho WaterBase-Plane =====
-local waterParts = {}   -- part -> CanCollide gốc
+local waterParts = {}
 local waterScan = 0
 local waterWarned = false
 
@@ -353,7 +357,7 @@ local function updateEspText(dt)
 	end
 end
 
--- ===== AIMBOT (giữ nút AIM trên màn hình, hoặc chuột phải trên PC) =====
+-- ===== AIMBOT =====
 local function visible(part)
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
@@ -400,7 +404,6 @@ local hasTouch = typeof(firetouchinterest) == "function"
 local chestNames = {}
 for _, lv in ipairs(CFG.ChestLevels) do chestNames["Chest" .. lv] = lv end
 
--- trả về danh sách { owner, level, prompt, click, touch, part }, bỏ object lồng trong rương khác
 local function scanChests()
 	local byOwner, found = {}, {}
 	for _, d in ipairs(workspace:GetDescendants()) do
@@ -434,7 +437,7 @@ local looted = {}
 local chestWarned = false
 task.spawn(function()
 	while task.wait(0.7) do
-		if state.AutoChest and not questBusy and not state.AutoFarm then
+		if state.AutoChest and not questBusy and not state.AutoFarm and not chopBusy then
 			local root = getRoot()
 			if root then
 				local list = scanChests()
@@ -502,7 +505,6 @@ local function questGiver()
 	return npcs and npcs:FindFirstChild(CFG.QuestNpc)
 end
 
--- giả định (chưa xác nhận): PlayerGui.Main.Quest.Visible = đang có nhiệm vụ
 local function hasQuest()
 	local pg = lp:FindFirstChild("PlayerGui")
 	local main = pg and pg:FindFirstChild("Main")
@@ -573,7 +575,6 @@ local farmScan = 0
 local farmWarned = false
 local lastAttack = 0
 
--- bỏ hậu tố " [Lv. N]" nếu tên quái có
 local function baseName(name)
 	return (name:gsub("%s*%[Lv%.?%s*%d+%]%s*$", ""))
 end
@@ -596,7 +597,6 @@ local function scanMobs()
 	return out
 end
 
--- Danh sách vũ khí hợp lệ (do Olivia cung cấp), khớp theo tên Tool, không phân biệt hoa thường
 local WEAPON_LISTS = {
 	{ cat = "VÕ", items = {
 		"Combat", "Dark Step", "Electric", "Water Kung Fu", "Dragon Breath", "Superhuman", "Death Step",
@@ -624,7 +624,6 @@ for idx, g in ipairs(WEAPON_LISTS) do
 	for _, n in ipairs(g.items) do weaponCat[n:lower()] = g.cat end
 end
 
--- quét Backpack + Character, trả về { {name, cat}, ... }
 local function scanOwned()
 	local seen, out = {}, {}
 	local function add(tool)
@@ -646,7 +645,6 @@ local function scanOwned()
 	return out
 end
 
--- hitbox của quái: part riêng nếu có tên trong CFG, không thì bounding box cả Model (trả về tâm, kích thước)
 local function mobBox(m)
 	if CFG.HitboxPartName ~= "" then
 		local hp = m:FindFirstChild(CFG.HitboxPartName, true)
@@ -670,7 +668,6 @@ local function equipTool()
 	return nil
 end
 
--- Cache danh sách quái (làm mới mỗi 0.4s), dùng chung cho farm / gom / đánh
 local mobCache, mobCacheT = {}, 0
 local function getMobs()
 	local now = os.clock()
@@ -681,7 +678,6 @@ local function getMobs()
 	return mobCache
 end
 
--- Remote đánh (log Cobalt của Olivia): ReplicatedStorage.Modules.Net["RE/RegisterAttack"] và ["RE/RegisterHit"]
 local netRemotes = nil
 local warnedRemote = false
 local function getRemotes()
@@ -703,7 +699,6 @@ local function getRemotes()
 	return nil
 end
 
--- Hook: bắt token từ lệnh gọi RegisterHit của chính bạn (checkcaller loại lệnh gọi của script này)
 local function onRemote(remote, method, packed)
 	local okName, name = pcall(function() return remote.Name end)
 	if not okName then return end
@@ -739,8 +734,6 @@ local function installHook()
 end
 installHook()
 
--- Đánh: cầm vũ khí đã chọn, rồi bắn RegisterAttack + RegisterHit vào quái trong CFG.Reach.
--- Thiếu remote hoặc token thì rơi về Activate + click ảo.
 local function attackOnce()
 	local tool = equipTool()
 	if not tool then return false end
@@ -775,8 +768,139 @@ local function attackOnce()
 	return true
 end
 
+-- ===== AUTO CHOP (CHỈNH LẠI GỌN, CHỐNG KẸT CÂY) =====
+local TREE_KEYS = { "Tree", "Pine", "Oak", "Birch", "Fir" }
+local SKIP_TREE_KEYS = { "Sapling", "Log", "Plank", "Scrap", "Chair" }
+local skipTree = setmetatable({}, { __mode = "k" })
+
+local function hasSubstr(name, list)
+	if type(name) ~= "string" then return false end
+	local n = name:lower()
+	for _, k in ipairs(list) do
+		if n:find(k:lower(), 1, true) then return true end
+	end
+	return false
+end
+
+local function treePart(m)
+	if not (m and m.Parent) then return nil end
+	if m:IsA("BasePart") then return m end
+	if m:IsA("Model") then
+		return m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart", true)
+	end
+	return nil
+end
+
+local function getTrees(r, maxRadius)
+	local out = {}
+	if not r then return out end
+	local maxDSq = (type(maxRadius) == "number" and maxRadius > 0) and (maxRadius * maxRadius) or math.huge
+	local rPos, now = r.Position, os.clock()
+
+	local function tryAdd(t)
+		local cd = skipTree[t]
+		if cd and now < cd then return end
+		if not (t and t.Parent and (t:IsA("Model") or t:IsA("BasePart"))) then return end
+		if not hasSubstr(t.Name, TREE_KEYS) or hasSubstr(t.Name, SKIP_TREE_KEYS) then return end
+		local p = treePart(t)
+		if not p then return end
+		local d = p.Position - rPos
+		local dSq = d.X * d.X + d.Y * d.Y + d.Z * d.Z
+		if dSq <= maxDSq then
+			out[#out + 1] = { m = t, p = p, dSq = dSq }
+		end
+	end
+
+	local map = workspace:FindFirstChild("Map")
+	for _, folder in ipairs({
+		map and map:FindFirstChild("Foliage"),
+		map and map:FindFirstChild("Trees"),
+		workspace:FindFirstChild("Foliage"),
+		workspace:FindFirstChild("Trees"),
+	}) do
+		if folder then
+			for _, t in ipairs(folder:GetChildren()) do tryAdd(t) end
+		end
+	end
+
+	if #out == 0 then
+		local pool = map or workspace
+		for _, o in ipairs(pool:GetDescendants()) do tryAdd(o) end
+	end
+
+	table.sort(out, function(a, b) return a.dSq < b.dSq end)
+	return out
+end
+
+local function swingChopTool()
+	local tool = equipTool()
+	if tool then
+		pcall(function() tool:Activate() end)
+	end
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton1(Vector2.new(0, 0))
+	end)
+end
+
+task.spawn(function()
+	while task.wait(0.25) do
+		if state.AutoChop and not questBusy and not gotoTarget and not state.AutoFarm then
+			local r = getRoot()
+			if r then
+				local trees = getTrees(r, CFG.ChopRadius)
+				if #trees == 0 then trees = getTrees(r, nil) end
+				if #trees > 0 then
+					local chosen = trees[1]
+					local targetPos = chosen.p.Position
+					local goal = targetPos + Vector3.new(0, CFG.ChopHeight, -3.5)
+					chopBusy = true
+					autoFacePos = targetPos
+					chestGoal = goal
+					autoGoalSpeed = CFG.FarmFlySpeed
+
+					local t0 = os.clock()
+					while state.AutoChop and chosen.m.Parent and os.clock() - t0 < 8 do
+						local curRoot = getRoot()
+						local p = treePart(chosen.m)
+						if not curRoot or not p then break end
+						targetPos = p.Position
+						goal = targetPos + Vector3.new(0, CFG.ChopHeight, -3.5)
+						autoFacePos = targetPos
+						chestGoal = goal
+						if (curRoot.Position - goal).Magnitude < 4.5 then break end
+						task.wait(0.05)
+					end
+
+					for _ = 1, math.max(1, CFG.ChopHits) do
+						if not state.AutoChop or not chosen.m.Parent then break end
+						local p = treePart(chosen.m)
+						if p then
+							autoFacePos = p.Position
+							chestGoal = p.Position + Vector3.new(0, CFG.ChopHeight, -3.5)
+						end
+						swingChopTool()
+						task.wait(math.max(CFG.AttackInterval, 0.12))
+					end
+
+					skipTree[chosen.m] = os.clock() + 3.0
+					chopBusy = false
+					if not state.AutoFarm and not state.AutoChest then
+						chestGoal = nil
+						autoGoalSpeed = nil
+						autoFacePos = nil
+					end
+				else
+					chopBusy = false
+				end
+			end
+		else
+			chopBusy = false
+		end
+	end
+end)
+
 -- ===== GOM QUÁI (tách riêng, bật/tắt độc lập) =====
--- Chỉ di chuyển được quái mà client đang giữ network ownership. Chưa verify live.
 local GATHER_RANGE_MAX = 150
 local gatherOrig = setmetatable({}, { __mode = "k" })
 local simActive, simSaved, simApplied = false, nil, nil
@@ -1080,6 +1204,7 @@ local toggles = {
 	{ "Auto nhặt rương", "AutoChest" },
 	{ "Đi trên mặt nước", "WaterWalk" },
 	{ "Auto farm level (nhiệm vụ + đánh)", "AutoFarm" },
+	{ "Auto chặt cây (Chop)", "AutoChop" },
 	{ "Auto gom quái", "Gather" },
 }
 
@@ -1099,6 +1224,14 @@ for _, t in ipairs(toggles) do
 		b.BackgroundColor3 = state[key] and ON or OFF
 		if key == "ESP" then refreshAllEsp() end
 		if key == "Gather" and not state[key] then restoreGather() end
+		if key == "AutoChop" and not state[key] then
+			chopBusy = false
+			if not state.AutoFarm and not state.AutoChest then
+				chestGoal = nil
+				autoGoalSpeed = nil
+				autoFacePos = nil
+			end
+		end
 		if key == "AutoFarm" then
 			if state[key] then
 				lastQuest = -1e9
@@ -1123,7 +1256,7 @@ local wHeader = Instance.new("TextLabel")
 order += 1
 wHeader.Size = UDim2.new(1, -16, 0, 26)
 wHeader.BackgroundTransparency = 1
-wHeader.Text = "— Chọn vũ khí để farm (từ balo) —"
+wHeader.Text = "— Chọn vũ khí để farm / chặt (từ balo) —"
 wHeader.TextColor3 = Color3.fromRGB(200, 200, 210)
 wHeader.Font = Enum.Font.GothamBold
 wHeader.TextSize = 13
@@ -1273,6 +1406,9 @@ makeStepper("Tốc độ bay tới rương", "ChestFlySpeed", 10, 20, 300)
 makeStepper("Tốc độ bay tới NPC", "QuestFlySpeed", 10, 20, 300)
 makeStepper("Tốc độ bay tới quái", "FarmFlySpeed", 10, 20, 300)
 makeStepper("Lệch so với đỉnh hitbox", "FarmHeight", 1, -20, 40)
+makeStepper("Tầm chặt cây", "ChopRadius", 10, 20, 500)
+makeStepper("Độ cao chặt cây", "ChopHeight", 1, -10, 20)
+makeStepper("Số nhịp chặt/cây", "ChopHits", 1, 1, 15)
 makeStepper("Tầm đánh", "Reach", 5, 5, 300)
 makeStepper("Nhịp đánh (giây)", "AttackInterval", 0.05, 0.05, 2)
 makeStepper("Số quái/lượt đánh", "MaxTargets", 1, 1, 30)
@@ -1336,6 +1472,7 @@ order += 1000
 local unload = makeButton("Gỡ menu (Unload)", Color3.fromRGB(150, 50, 50))
 local function unloadAll()
 	for k in pairs(state) do state[k] = false end
+	chopBusy = false
 	env.__olliE_onRemote = nil
 	restoreGather()
 	gotoTarget = nil
