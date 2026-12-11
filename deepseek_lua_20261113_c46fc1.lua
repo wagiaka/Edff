@@ -31,7 +31,7 @@ end
 
 local GuiParent = getSafeGuiParent()
 
-for _, name in ipairs({"OllieUI", "OllieMenu", "ollie_v9", "SunsetUI"}) do
+for _, name in {"OllieUI", "OllieMenu", "ollie_v9", "SunsetUI"} do
 	pcall(function() local g = PlayerGui:FindFirstChild(name); if g then g:Destroy() end end)
 	pcall(function()
 		if GuiParent ~= PlayerGui then
@@ -91,7 +91,7 @@ local SCRAP_EXACT = {
 }
 
 local SCRAP_EXACT_SET = {}
-for _, v in ipairs(SCRAP_EXACT) do SCRAP_EXACT_SET[v] = true end
+for _, v in SCRAP_EXACT do SCRAP_EXACT_SET[v] = true end
 local SCRAP_ITEMS = SCRAP_EXACT
 
 local FUEL_EXACT = {
@@ -158,6 +158,7 @@ local CFG = {
 	AutoScrapper = false,
 	AutoEat = false,
 	AutoChestAndLoot = false,
+	AutoMapLoot = false,
 	AutoCollectCoins = false,
 	AutoRescueChild = false,
 	ESPChild = false,
@@ -177,7 +178,7 @@ local CHILD_KEY   = "Lost Child"
 local function hasKey(name, keys)
 	if type(name) ~= "string" then return false end
 	local n = string.lower(name)
-	for _, k in ipairs(keys) do
+	for _, k in keys do
 		if string.find(n, string.lower(k), 1, true) then return true end
 	end
 	return false
@@ -185,7 +186,7 @@ end
 
 local function matchesExact(name, list)
 	if type(name) ~= "string" then return false end
-	for _, v in ipairs(list) do
+	for _, v in list do
 		if name == v or string.lower(name) == string.lower(v) then return true end
 	end
 	return false
@@ -198,7 +199,7 @@ end
 
 local function root()
 	local c = Player.Character
-	return c and c:FindFirstChild("HumanoidRootPart")
+	return (c and c:FindFirstChild("HumanoidRootPart"))
 end
 
 local function hum()
@@ -246,7 +247,7 @@ local function moveItemToCFrame(obj, goalCF)
 end
 
 local function findFromList(list, inv, char)
-	for _, name in ipairs(list) do
+	for _, name in list do
 		local t = (inv and inv:FindFirstChild(name)) or (char and char:FindFirstChild(name))
 		if t then return t end
 	end
@@ -256,7 +257,7 @@ local function getFallbackTool(inv, char)
 	if inv then
 		local t = inv:FindFirstChildWhichIsA("Tool")
 		if t then return t end
-		for _, item in ipairs(inv:GetChildren()) do
+		for _, item in inv:GetChildren() do
 			if item:IsA("Model") then return item end
 		end
 	end
@@ -277,8 +278,8 @@ local function getSackTool()
 	local inv, char = Player:FindFirstChild("Inventory"), Player.Character
 	local exact = findFromList(SACK_NAMES, inv, char)
 	if exact then return exact end
-	if inv then for _, item in ipairs(inv:GetChildren()) do if hasKey(item.Name, {"Sack","Bag"}) then return item end end end
-	if char then for _, item in ipairs(char:GetChildren()) do if hasKey(item.Name, {"Sack","Bag"}) then return item end end end
+	if inv then for _, item in inv:GetChildren() do if hasKey(item.Name, {"Sack","Bag"}) then return item end end end
+	if char then for _, item in char:GetChildren() do if hasKey(item.Name, {"Sack","Bag"}) then return item end end end
 	return nil
 end
 
@@ -290,10 +291,10 @@ local function getFirePart()
 	local camp = map and map:FindFirstChild("Campground")
 	local fire = camp and camp:FindFirstChild("MainFire", true)
 	if fire then cachedFirePart = partOf(fire); if cachedFirePart then return cachedFirePart end end
-	for _, sr in ipairs({camp, map, Workspace:FindFirstChild("Items"), Workspace}) do
+	for _, sr in {camp, map, Workspace:FindFirstChild("Items"), Workspace} do
 		if sr then
 			local list = (sr == Workspace) and sr:GetChildren() or sr:GetDescendants()
-			for _, o in ipairs(list) do
+			for _, o in list do
 				if o.Name == "MainFire" or o.Name == "Campfire" then
 					local p = partOf(o); if p then cachedFirePart = p; return p end
 				end
@@ -309,10 +310,10 @@ local function getScrapperPart()
 	cachedScrapperPart = nil
 	local map = Workspace:FindFirstChild("Map")
 	local camp = map and map:FindFirstChild("Campground")
-	for _, sr in ipairs({camp, map, Workspace:FindFirstChild("Items"), Workspace}) do
+	for _, sr in {camp, map, Workspace:FindFirstChild("Items"), Workspace} do
 		if sr then
 			local list = (sr == Workspace) and sr:GetChildren() or sr:GetDescendants()
-			for _, o in ipairs(list) do
+			for _, o in list do
 				local okName, n = pcall(function() return o.Name end)
 				if okName and type(n) == "string" and hasKey(n, SCRAPPER_KEYS) then
 					local p = partOf(o); if p then cachedScrapperPart = p; return p end
@@ -328,7 +329,7 @@ local function getNilByName(name)
 	if not getnilinstances then return out end
 	local ok, nilList = pcall(getnilinstances)
 	if not ok or not nilList then return out end
-	for _, obj in ipairs(nilList) do
+	for _, obj in nilList do
 		local ok2, n = pcall(function() return obj.Name end)
 		if ok2 and n == name then table.insert(out, obj) end
 	end
@@ -336,7 +337,7 @@ local function getNilByName(name)
 end
 
 --========================================================
--- EVENT CACHE: CHILDREN
+-- EVENT CACHE
 --========================================================
 
 local childSet = {}
@@ -348,8 +349,8 @@ local function initChildCache()
 	local charFolder = Workspace:FindFirstChild("Characters")
 	local scanTargets = { Workspace }
 	if charFolder then table.insert(scanTargets, charFolder) end
-	for _, folder in ipairs(scanTargets) do
-		for _, o in ipairs(folder:GetChildren()) do if isChildModel(o) then childSet[o] = true end end
+	for _, folder in scanTargets do
+		for _, o in folder:GetChildren() do if isChildModel(o) then childSet[o] = true end end
 		folder.ChildAdded:Connect(function(o) if isChildModel(o) then childSet[o] = true end end)
 		folder.ChildRemoved:Connect(function(o) childSet[o] = nil end)
 	end
@@ -369,7 +370,7 @@ pcall(initChildCache)
 -- AUTO RESCUE CHILDREN
 --========================================================
 
-local rescueStatusText   = "Chờ bật tự động cứu trẻ..."
+local rescueStatusText = "Chờ bật tự động cứu trẻ..."
 local rescueStatusLbl    = nil
 local rescuedChildren    = setmetatable({}, { __mode = "k" })
 local rescuedChildKeys   = {}
@@ -453,7 +454,7 @@ end
 local function processNextChildRescue()
 	local r = root(); local rPos = r and r.Position
 	local nearestChild, bestDist = nil, math.huge
-	for child, _ in pairs(childSet) do
+	for child, _ in childSet do
 		if child and child.Parent and not isChildAlreadyRescued(child) then
 			local p = partOf(child)
 			if p then
@@ -556,7 +557,7 @@ local function scanLootInsideChest(targetChest)
 	overlapParams.FilterDescendantsInstances = excludeList
 	local insideParts = Workspace:GetPartBoundsInBox(boxCF, boxSize, overlapParams)
 	local out, seen = {}, {}
-	for _, part in ipairs(insideParts) do
+	for _, part in insideParts do
 		local candidate = part:FindFirstAncestorOfClass("Tool") or part:FindFirstAncestorOfClass("Model") or part
 		if candidate and not seen[candidate] and not fireSentItems[candidate] then
 			seen[candidate] = true
@@ -580,11 +581,12 @@ local function tpItemToCampfire(item, idx)
 	return false
 end
 
-local function collectCachedAmmoBatch()
+local function collectCachedAmmoBatch(flagName)
 	if not ConsumeRF then return 0 end
+	flagName = flagName or "AutoChestAndLoot"
 	local claimed = 0
-	for ammoObj, _ in pairs(cachedAmmo) do
-		if not CFG.AutoChestAndLoot or claimed >= 8 then break end
+	for ammoObj, _ in cachedAmmo do
+		if not CFG[flagName] or claimed >= 8 then break end
 		if ammoObj and ammoObj.Parent and not claimedAmmo[ammoObj] then
 			if pcall(ConsumeRF.InvokeServer, ConsumeRF, ammoObj) then
 				claimedAmmo[ammoObj] = true; cachedAmmo[ammoObj] = nil
@@ -602,7 +604,7 @@ local function processNextChestStepSmooth()
 	initItemsAndChestCache()
 	local targetChest, bestDist = nil, math.huge
 	local r = root(); local rPos = r and r.Position
-	for chest, _ in pairs(cachedChests) do
+	for chest, _ in cachedChests do
 		if chest and chest.Parent then
 			local p = partOf(chest)
 			if p then
@@ -615,7 +617,7 @@ local function processNextChestStepSmooth()
 		end
 	end
 	if not targetChest then
-		local ammoGot = collectCachedAmmoBatch()
+		local ammoGot = collectCachedAmmoBatch("AutoChestAndLoot")
 		updateChestLootStatus(string.format("⚡ Nhặt:%d | →Lửa:%d | Đạn:%d (+%d)", totalItemsLooted, totalSentToFire, totalAmmoCollected, ammoGot))
 		return
 	end
@@ -625,7 +627,7 @@ local function processNextChestStepSmooth()
 	end
 	local items = scanLootInsideChest(targetChest)
 	local grabbed, toFire = 0, 0
-	for idx, item in ipairs(items) do
+	for idx, item in items do
 		if not CFG.AutoChestAndLoot then break end
 		if item and item.Parent and not fireSentItems[item] then
 			local took = false
@@ -636,7 +638,7 @@ local function processNextChestStepSmooth()
 			elseif tpItemToCampfire(item, idx) then toFire += 1 end
 		end
 	end
-	collectCachedAmmoBatch()
+	collectCachedAmmoBatch("AutoChestAndLoot")
 	updateChestLootStatus(string.format("⚡ Rương:%d | Nhặt:%d (+%d) | →Lửa:%d (+%d)", totalChestsOpened, totalItemsLooted, grabbed, totalSentToFire, toFire))
 end
 
@@ -646,6 +648,109 @@ task.spawn(function()
 		else task.wait(0.4) end
 	end
 end)
+
+--========================================================
+-- AUTO NHẶT / TP ITEM TOÀN MAP (bản sao của Auto Rương)
+--========================================================
+
+local mapLootStatusText = "Chờ bật auto TP item toàn map..."
+local mapLootStatusLbl  = nil
+local mapLootCache      = {}
+local mapLootDone       = setmetatable({}, { __mode = "k" })
+local mapLootInitialized = false
+local totalMapLootTaken, totalMapLootToFire = 0, 0
+
+local function updateMapLootStatus(txt)
+	mapLootStatusText = txt
+	if mapLootStatusLbl and mapLootStatusLbl.Parent then mapLootStatusLbl.Text = txt end
+end
+
+local function isMapLootObject(o)
+	if not o then return false end
+	local ok, valid = pcall(function()
+		if not (o:IsA("Model") or o:IsA("Tool") or o:IsA("BasePart")) then return false end
+		if hasKey(o.Name, CHEST_KEYS) then return false end
+		return matchesExact(o.Name, CHEST_LOOT_WHITELIST)
+	end)
+	return ok and valid == true
+end
+
+local function initMapLootCache()
+	if mapLootInitialized then return end
+	mapLootInitialized = true
+	local targetRoot = Workspace:FindFirstChild("Items") or Workspace
+	task.spawn(function()
+		local ok, all = pcall(function() return targetRoot:GetDescendants() end)
+		if not ok or not all then return end
+		for i = 1, #all do
+			local o = all[i]
+			if isMapLootObject(o) then mapLootCache[o] = true end
+			if i % 600 == 0 then task.wait() end
+		end
+	end)
+	targetRoot.DescendantAdded:Connect(function(o)
+		if isMapLootObject(o) then mapLootCache[o] = true end
+	end)
+	targetRoot.DescendantRemoving:Connect(function(o)
+		mapLootCache[o] = nil
+	end)
+end
+
+local function processMapLootStep()
+	initMapLootCache()
+	local fp = getFirePart()
+	local ch = Player.Character
+	local processed, grabbed, toFire = 0, 0, 0
+	for item, _ in mapLootCache do
+		if not CFG.AutoMapLoot or processed >= 12 then break end
+		if not item or not item.Parent or mapLootDone[item] then
+			mapLootCache[item] = nil
+			continue
+		end
+		if (ch and item:IsDescendantOf(ch)) or isWorldArchitecture(item) then
+			mapLootCache[item] = nil
+			continue
+		end
+		local p = partOf(item)
+		if fp and p and (p.Position - fp.Position).Magnitude <= 14 then
+			mapLootCache[item] = nil -- đã ở gần lửa trại
+			continue
+		end
+		processed += 1
+		local took = false
+		if HotbarItemRF and (item:IsA("Tool") or item:IsA("Model")) and not isStackableBlueprint(item.Name) then
+			took = pcall(HotbarItemRF.InvokeServer, HotbarItemRF, item) == true
+		end
+		if took then
+			mapLootDone[item] = true; mapLootCache[item] = nil
+			grabbed += 1; totalMapLootTaken += 1
+		elseif fp and fp.Parent then
+			local spread = Vector3.new(math.random(-25,25)/10, 10 + (processed % 6) * 0.6, math.random(-25,25)/10)
+			if moveItemToCFrame(item, CFrame.new(fp.Position + spread)) then
+				mapLootDone[item] = true; mapLootCache[item] = nil
+				toFire += 1; totalMapLootToFire += 1
+			end
+		end
+	end
+	local ammoGot = collectCachedAmmoBatch("AutoMapLoot")
+	updateMapLootStatus(string.format("🌍 Nhặt:%d (+%d) | →Lửa:%d (+%d) | Đạn:+%d", totalMapLootTaken, grabbed, totalMapLootToFire, toFire, ammoGot))
+end
+
+task.spawn(function()
+	while true do
+		if CFG.AutoMapLoot then
+			initItemsAndChestCache() -- để cache đạn hoạt động
+			pcall(processMapLootStep)
+			task.wait(0.35)
+		else
+			task.wait(0.4)
+		end
+	end
+end)
+
+--========================================================
+-- COINS
+--========================================================
 
 local coinStatusText = "Chờ bật tự động nhặt xu..."
 local coinStatusLbl  = nil
@@ -679,12 +784,12 @@ local function collectAllCoinsOnce()
 	if not CollectCoinRF then updateCoinStatus("❌ Thiếu remote RequestCollectCoints"); return 0 end
 	initCoinCache()
 	local toCollect = {}
-	for coin, _ in pairs(cachedCoins) do
+	for coin, _ in cachedCoins do
 		if coin and coin.Parent then table.insert(toCollect, coin) else cachedCoins[coin] = nil end
 	end
 	if #toCollect == 0 then updateCoinStatus("⚠️ Chưa thấy xu (Tổng: " .. totalCollectedCoins .. ")"); return 0 end
 	local collected = 0
-	for _, coin in ipairs(toCollect) do
+	for _, coin in toCollect do
 		if not CFG.AutoCollectCoins then break end
 		if pcall(CollectCoinRF.InvokeServer, CollectCoinRF, coin) then
 			cachedCoins[coin] = nil; collected += 1; totalCollectedCoins += 1
@@ -750,10 +855,10 @@ local function getAnimals(r)
 		local dSq = d.X*d.X + d.Y*d.Y + d.Z*d.Z
 		if dSq <= maxDSq then table.insert(out, {m=o, p=p, dSq=dSq}) end
 	end
-	for _, o in ipairs(Workspace:GetChildren()) do if o:IsA("Model") then tryAdd(o) end end
-	for _, fn in ipairs(SCAN_FOLDERS) do
+	for _, o in Workspace:GetChildren() do if o:IsA("Model") then tryAdd(o) end end
+	for _, fn in SCAN_FOLDERS do
 		local f = Workspace:FindFirstChild(fn)
-		if f then for _, o in ipairs(f:GetChildren()) do if o:IsA("Model") then tryAdd(o) end end end
+		if f then for _, o in f:GetChildren() do if o:IsA("Model") then tryAdd(o) end end end
 	end
 	table.sort(out, function(a, b) return a.dSq < b.dSq end)
 	return out
@@ -802,22 +907,39 @@ local function getTrees(r, maxRadius)
 		if dSq <= maxDSq then table.insert(out, {m=t, p=p, dSq=dSq}) end
 	end
 	local map = Workspace:FindFirstChild("Map")
-	for _, folder in ipairs({map and map:FindFirstChild("Foliage"), map and map:FindFirstChild("Trees"), Workspace:FindFirstChild("Foliage"), Workspace:FindFirstChild("Trees")}) do
-		if folder then for _, t in ipairs(folder:GetChildren()) do tryAddTree(t) end end
+	for _, folder in {
+		map and map:FindFirstChild("Foliage"),
+		map and map:FindFirstChild("Trees"),
+		Workspace:FindFirstChild("Foliage"),
+		Workspace:FindFirstChild("Trees"),
+	} do
+		if folder then for _, t in folder:GetChildren() do tryAddTree(t) end end
 	end
 	if #out == 0 then
 		local scanRoot = map or Workspace
-		for _, o in ipairs(scanRoot:GetDescendants()) do if o:IsA("Model") then tryAddTree(o) end end
+		for _, o in scanRoot:GetDescendants() do if o:IsA("Model") then tryAddTree(o) end end
 	end
 	table.sort(out, function(a, b) return a.dSq < b.dSq end)
 	return out
 end
+
+-- Gọi EquipItemHandle 1s/lần khi đang Auto Chop
+local chopEquipTool = nil
+task.spawn(function()
+	while true do
+		task.wait(1)
+		if CFG.AutoChop and EquipRE and chopEquipTool and chopEquipTool.Parent then
+			pcall(EquipRE.FireServer, EquipRE, "FireAllClients", chopEquipTool)
+		end
+	end
+end)
 
 task.spawn(function()
 	while true do
 		if CFG.AutoChop then
 			local r, tool = root(), getChopTool()
 			if r and tool then
+				chopEquipTool = tool
 				local trees = getTrees(r, CFG.ChopRadius)
 				if #trees == 0 then trees = getTrees(r, nil) end
 				if #trees > 0 then
@@ -837,6 +959,7 @@ task.spawn(function()
 			end
 			task.wait(0.25)
 		else
+			chopEquipTool = nil
 			task.wait(0.25)
 		end
 	end
@@ -848,7 +971,7 @@ end)
 
 local noclipBackup = {}
 local function restoreNoclip()
-	for part, wasCollide in pairs(noclipBackup) do
+	for part, wasCollide in noclipBackup do
 		if part and part.Parent and part:IsA("BasePart") then
 			pcall(function() part.CanCollide = wasCollide end)
 		end
@@ -865,7 +988,7 @@ end)
 RunService.Stepped:Connect(function()
 	local c = Player.Character; if not c then return end
 	if CFG.Noclip then
-		for _, obj in ipairs(c:GetDescendants()) do
+		for _, obj in c:GetDescendants() do
 			if obj:IsA("BasePart") then
 				if noclipBackup[obj] == nil then noclipBackup[obj] = obj.CanCollide end
 				if obj.CanCollide then obj.CanCollide = false end
@@ -876,12 +999,12 @@ RunService.Stepped:Connect(function()
 	end
 end)
 
--- Fly state: Lowped LinearVelocity + AlignOrientation + Attachment
+-- Fly state: LinearVelocity + AlignOrientation + Attachment
 local flyAttachment    = nil
 local flyLinearVel     = nil
 local flyAlignOrient   = nil
 local flyConn          = nil
-local padUp, padDown   = false, false
+local padUp, padDown = false, false
 
 local function stopFly()
 	if flyConn then flyConn:Disconnect(); flyConn = nil end
@@ -902,12 +1025,10 @@ local function startFly()
 	local r, h = root(), hum()
 	if not (r and h) or h.Health <= 0 then return end
 
-	-- Attachment (anchor point for constraints)
 	flyAttachment = Instance.new("Attachment")
 	flyAttachment.Name   = "SunsetFlyAttachment"
 	flyAttachment.Parent = r
 
-	-- LinearVelocity: controls actual movement direction + speed
 	flyLinearVel = Instance.new("LinearVelocity")
 	flyLinearVel.Attachment0            = flyAttachment
 	flyLinearVel.RelativeTo             = Enum.ActuatorRelativeTo.World
@@ -916,7 +1037,6 @@ local function startFly()
 	flyLinearVel.VectorVelocity         = Vector3.zero
 	flyLinearVel.Parent                 = r
 
-	-- AlignOrientation: faces character toward camera look direction
 	flyAlignOrient = Instance.new("AlignOrientation")
 	flyAlignOrient.Attachment0   = flyAttachment
 	flyAlignOrient.Mode          = Enum.OrientationAlignmentMode.OneAttachment
@@ -941,7 +1061,6 @@ local function startFly()
 		local cameraRight = cam.CFrame.RightVector
 		local md          = hh.MoveDirection
 
-		-- Horizontal direction from joystick projected onto flat camera vectors
 		local direction = Vector3.zero
 		if md.Magnitude > 0.01 then
 			local flatLook  = Vector3.new(cameraLook.X,  0, cameraLook.Z)
@@ -954,14 +1073,12 @@ local function startFly()
 			if direction.Magnitude > 1 then direction = direction.Unit end
 		end
 
-		-- Vertical: Space/padUp = up, LeftCtrl/padDown = down
 		local vy = 0
 		if UIS:IsKeyDown(Enum.KeyCode.Space)       or padUp   then vy =  1 end
 		if UIS:IsKeyDown(Enum.KeyCode.LeftControl) or padDown then vy = -1 end
 
 		flyLinearVel.VectorVelocity = direction * CFG.FlySpeed + Vector3.new(0, vy * CFG.FlySpeed, 0)
 
-		-- Face camera's flat look direction
 		local flatLook = Vector3.new(cameraLook.X, 0, cameraLook.Z)
 		if flatLook.Magnitude > 0.001 then
 			flyAlignOrient.CFrame = CFrame.lookAt(Vector3.zero, flatLook.Unit)
@@ -970,7 +1087,7 @@ local function startFly()
 end
 
 --========================================================
--- GOD MODE FIX: PlatformStand + BodyVelocity đúng
+-- GOD MODE
 --========================================================
 
 local GOD_MAX_HEIGHT = 20
@@ -1071,7 +1188,7 @@ local function scanBoundariesScope()
 		if not rootObj then return end
 		local ok, desc = pcall(function() return rootObj:GetDescendants() end)
 		if not ok or not desc then return end
-		for _, obj in ipairs(desc) do
+		for _, obj in desc do
 			local okN, n = pcall(function() return obj.Name end)
 			if okN and type(n) == "string" and string.find(string.lower(n), "boundar", 1, true) then
 				if obj:IsA("BasePart") then table.insert(targets, obj)
@@ -1090,7 +1207,7 @@ local function scanBoundariesScope()
 	end
 	local minX, maxX, minZ, maxZ = math.huge, -math.huge, math.huge, -math.huge
 	local sumY, countY = 0, 0
-	for _, part in ipairs(targets) do
+	for _, part in targets do
 		local pos = part.Position
 		minX = math.min(minX, pos.X - part.Size.X*0.5); maxX = math.max(maxX, pos.X + part.Size.X*0.5)
 		minZ = math.min(minZ, pos.Z - part.Size.Z*0.5); maxZ = math.max(maxZ, pos.Z + part.Size.Z*0.5)
@@ -1164,7 +1281,7 @@ local function startCircleBoundaries()
 end
 
 --========================================================
--- AUTO MAP FIX: độc lập hoàn toàn, chỉ reveal cells
+-- AUTO MAP (reveal cells)
 --========================================================
 
 local autoMapStatusText = "Chờ bật Auto Mở Map..."
@@ -1267,8 +1384,8 @@ local function setFixLag(v)
 	else
 		if not CFG.FixLag then return end; CFG.FixLag = false; lagGen += 1
 		if lagConn then lagConn:Disconnect(); lagConn = nil end
-		for obj, props in pairs(LagBackup) do
-			if obj and obj.Parent then for prop, val in pairs(props) do pcall(function() obj[prop] = val end) end end
+		for obj, props in LagBackup do
+			if obj and obj.Parent then for prop, val in props do pcall(function() obj[prop] = val end) end end
 		end
 		LagBackup = {}
 	end
@@ -1288,7 +1405,7 @@ task.spawn(function()
 		if CFG.AutoEat and ConsumeRF and getnilinstances then
 			local carrots = getNilByName("Carrot")
 			local ate = 0
-			for _, carrot in ipairs(carrots) do
+			for _, carrot in carrots do
 				if not CFG.AutoEat then break end
 				if pcall(ConsumeRF.InvokeServer, ConsumeRF, carrot) then
 					ate += 1; updateEatStatus(string.format("✅ Đã ăn %d carrot", ate))
@@ -1301,7 +1418,7 @@ end)
 
 local espTag = {}
 local function clearESPChild()
-	for _, pair in pairs(espTag) do
+	for _, pair in espTag do
 		if pair.hl and pair.hl.Parent then pair.hl:Destroy() end
 		if pair.bb and pair.bb.Parent then pair.bb:Destroy() end
 		if pair.conn then pair.conn:Disconnect() end
@@ -1313,7 +1430,7 @@ task.spawn(function()
 	while true do
 		task.wait(0.6)
 		if CFG.ESPChild then
-			for m, pair in pairs(espTag) do
+			for m, pair in espTag do
 				if not m.Parent then
 					if pair.hl and pair.hl.Parent then pair.hl:Destroy() end
 					if pair.bb and pair.bb.Parent then pair.bb:Destroy() end
@@ -1321,7 +1438,7 @@ task.spawn(function()
 					espTag[m] = nil
 				end
 			end
-			for m, _ in pairs(childSet) do
+			for m, _ in childSet do
 				if m.Parent and not espTag[m] then
 					local saved = isChildAlreadyRescued(m)
 					local espColor = saved and Color3.fromRGB(100,255,130) or Color3.fromRGB(255,220,80)
@@ -1364,17 +1481,20 @@ local function pullAllExact(nameList)
 	local itemsFolder = Workspace:FindFirstChild("Items")
 	local searchList = itemsFolder and itemsFolder:GetChildren() or Workspace:GetChildren()
 	local count = 0
-	for _, o in ipairs(searchList) do
+	for _, o in searchList do
 		if (ch and o:IsDescendantOf(ch)) or Players:GetPlayerFromCharacter(o) or isWorldArchitecture(o) then continue end
 		if (o:IsA("Model") or o:IsA("BasePart")) and matchesExact(o.Name, nameList) then
-			local goalCF = r.CFrame * CFrame.new(((count%3)-1)*1.4, 1.2+math.floor(count/3)*0.6, -3)
+			local goalCF = r.CFrame * CFrame.new(((count%3)-1)*1.4, 1.2+(count // 3)*0.6, -3)
 			if moveItemToCFrame(o, goalCF) then count += 1 end
 		end
 	end
 	return count
 end
 
-local fireStatusText, fireStatusLbl, isDumpingFuel, totalFuelMoved = "Chờ bật auto dồn lửa trại...", nil, false, 0
+local fireStatusText = "Chờ bật auto dồn lửa trại..."
+local fireStatusLbl = nil
+local isDumpingFuel = false
+local totalFuelMoved = 0
 local function updateFireStatus(txt) fireStatusText = txt; if fireStatusLbl and fireStatusLbl.Parent then fireStatusLbl.Text = txt end end
 
 local function dumpFuelToFire()
@@ -1421,7 +1541,10 @@ task.spawn(function()
 	end
 end)
 
-local scrapStatusText, scrapStatusLbl, isMovingScrap, totalScrapMoved = "Chờ bật auto TP Scrapper...", nil, false, 0
+local scrapStatusText = "Chờ bật auto TP Scrapper..."
+local scrapStatusLbl = nil
+local isMovingScrap = false
+local totalScrapMoved = 0
 local function updateScrapStatus(txt) scrapStatusText = txt; if scrapStatusLbl and scrapStatusLbl.Parent then scrapStatusLbl.Text = txt end end
 
 local function isValidScrapItem(obj)
@@ -1469,7 +1592,7 @@ local function sendScrapToScrapper()
 		local scanList = itemsFolder and itemsFolder:GetChildren() or Workspace:GetChildren()
 		local SKIP = {Map=true,Characters=true,Terrain=true,Enemies=true,Mobs=true,NPCs=true,Campground=true}
 		local count = 0
-		for _, o in ipairs(scanList) do
+		for _, o in scanList do
 			if not CFG.AutoScrapper then break end
 			if not itemsFolder and SKIP[o.Name] then continue end
 			if isValidScrapItem(o) then
@@ -1508,7 +1631,7 @@ local function plantAllSaplings(statusLbl)
 	local r = root(); if not r then setStatus("❌ Không tìm thấy nhân vật"); return 0 end
 	local basePos = r.CFrame.Position - Vector3.new(0, 3, 0)
 	local count = 0
-	for _, sapling in ipairs(saplings) do
+	for _, sapling in saplings do
 		if pcall(PlantRE.InvokeServer, PlantRE, sapling, basePos + Vector3.new(math.random(-3,3)/10, 0, math.random(-3,3)/10)) then count += 1 end
 		if StopDragRE then pcall(StopDragRE.FireServer, StopDragRE, sapling) end
 		task.wait(0.15)
@@ -1617,7 +1740,7 @@ function Library:CreateWindow(title)
 	local tabEntries = {}
 
 	local function selectTab(entry)
-		for _, item in ipairs(tabEntries) do
+		for _, item in tabEntries do
 			item.btn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
 			item.btn.TextColor3 = currentColor
 			item.tab.Visible = false
@@ -1673,7 +1796,6 @@ function Library:CreateWindow(title)
 		table.insert(tabEntries, entry)
 		btn.MouseButton1Click:Connect(function() selectTab(entry) end)
 
-		-- Tab đầu tiên tự động được chọn ngay khi CreateTab được gọi lần đầu
 		if #tabEntries == 1 then
 			selectTab(entry)
 		end
@@ -1892,6 +2014,11 @@ local okUI, errUI = pcall(function()
 			if not v then updateChestLootStatus(string.format("Tắt · Nhặt:%d | →Lửa:%d | Đạn:%d", totalItemsLooted, totalSentToFire, totalAmmoCollected)) end
 		end)
 		chestLootStatusLbl = sChest:AddLabel(chestLootStatusText)
+		sChest:AddToggle("🌍 Auto TP Item TOÀN MAP", CFG.AutoMapLoot, function(v)
+			CFG.AutoMapLoot = v
+			if not v then updateMapLootStatus(string.format("Tắt · Nhặt:%d | →Lửa:%d", totalMapLootTaken, totalMapLootToFire)) end
+		end)
+		mapLootStatusLbl = sChest:AddLabel(mapLootStatusText)
 		sChest:AddToggle("Tự động nhặt toàn bộ xu", CFG.AutoCollectCoins, function(v)
 			CFG.AutoCollectCoins = v
 			if v then task.spawn(collectAllCoinsOnce) else updateCoinStatus("Tắt (Tổng: " .. totalCollectedCoins .. ")") end
@@ -1942,7 +2069,7 @@ local okUI, errUI = pcall(function()
 		local sChild = TabChild:AddSection("ESP & TP THỦ CÔNG")
 		sChild:AddToggle("ESP Trẻ em", CFG.ESPChild, function(v) CFG.ESPChild = v; if not v then clearESPChild() end end)
 		local r, list = root(), {}
-		for m, _ in pairs(childSet) do
+		for m, _ in childSet do
 			if m and m.Parent then
 				local p = partOf(m)
 				if p then table.insert(list, {m=m, d = r and math.floor((p.Position - r.Position).Magnitude) or 0}) end
@@ -1951,7 +2078,7 @@ local okUI, errUI = pcall(function()
 		table.sort(list, function(a, b) return a.d < b.d end)
 		if #list == 0 then sChild:AddLabel("Không tìm thấy trẻ nào")
 		else
-			for i, item in ipairs(list) do
+			for i, item in list do
 				sChild:AddButton(string.format("TP %d. %s (%d studs)", i, item.m.Name, item.d), function() tpTo(item.m) end)
 			end
 		end
@@ -1984,7 +2111,7 @@ local okUI, errUI = pcall(function()
 		local sPlr = TabItems:AddSection("NGƯỜI CHƠI")
 		local r = root()
 		local hasOther = false
-		for _, plr in ipairs(Players:GetPlayers()) do
+		for _, plr in Players:GetPlayers() do
 			if plr ~= Player then
 				hasOther = true
 				local pRoot = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
