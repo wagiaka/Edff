@@ -24,35 +24,40 @@ local guiParent = getGuiParent()
 -- DANH SÁCH VẬT PHẨM 99 NIGHTS IN THE FOREST
 -- ========================
 local WEAPON_FILTER_NAMES = {
-	-- Axes
 	"old axe", "good axe", "ice axe", "strong axe", "corrupted axe", "chainsaw", "admin axe",
-	-- Melee Weapons
 	"spear", "poison spear", "honey spear", "scythe spear", "trident", "katana",
 	"ice sword", "infernal sword", "laser sword", "morningstar", "cultist king mace",
 	"obsidiron hammer", "scythe", "vampire scythe",
-	-- Ranged & Thrown Weapons
 	"revolver", "rifle", "tactical shotgun", "crossbow", "infernal crossbow", "blowpipe",
 	"raygun", "laser cannon", "flamethrower", "throwing knife", "kunai",
 	"frozen shuriken", "bouncing blade", "snowball", "snowball cannon",
 }
 
--- Phế liệu + Gỗ + Ghế gỗ -> thả xuống Máy nghiền (Grinder)
-local SCRAP_AND_WOOD_NAMES = {
+-- Nhóm Phế liệu (không lọc bỏ nguyên liệu; gồm cả phế liệu, gỗ, ghế gỗ)
+local SCRAP_POOL_NAMES = {
 	"sheet metal", "tyre", "tire", "nut", "bolt", "fan", "old radio", "radio",
 	"washing machine", "old car engine", "car engine", "ufo scrap", "ufo component",
 	"ufo junk", "cultist prototype", "scrap",
 	"wood", "log", "wood log", "wooden chair", "chair",
-}
-
--- Nguyên liệu đốt lửa trại -> thả xuống Lửa trại (Campfire), không gồm Gỗ & Ghế gỗ
-local CAMPFIRE_FUEL_NAMES = {
 	"coal", "fuel canister", "fuel", "oil barrel", "oil", "biofuel",
 	"morsel", "steak", "ribs", "meat", "corpse",
 	"berry", "apple", "carrot", "corn", "pumpkin", "chili", "cake", "stew",
 	"pelt", "tusk", "antler", "gem", "medallion", "seed",
 }
 
--- Toàn bộ Items -> thả xuống Lửa trại (Campfire)
+-- Nhóm Nguyên liệu đốt (không lọc bỏ phế liệu; gồm nhiên liệu, gỗ, thực phẩm, da thú...)
+local FUEL_POOL_NAMES = {
+	"coal", "fuel canister", "fuel", "oil barrel", "oil", "biofuel",
+	"wood", "log", "wood log", "wooden chair", "chair",
+	"morsel", "steak", "ribs", "meat", "corpse",
+	"berry", "apple", "carrot", "corn", "pumpkin", "chili", "cake", "stew",
+	"pelt", "tusk", "antler", "gem", "medallion", "seed",
+	"sheet metal", "tyre", "tire", "nut", "bolt", "fan", "old radio", "radio",
+	"washing machine", "old car engine", "car engine", "ufo scrap", "ufo component",
+	"ufo junk", "cultist prototype", "scrap",
+}
+
+-- Toàn bộ Items trên map
 local ALL_ITEMS_NAMES = {
 	"old axe", "good axe", "ice axe", "strong axe", "corrupted axe", "chainsaw", "admin axe",
 	"spear", "poison spear", "honey spear", "scythe spear", "trident", "katana",
@@ -79,9 +84,10 @@ local CONFIG = {
 	MapScanSpeed = 95,
 	MapScanRadius = 420,
 	MapScanHeight = 45,
-	DropHeight = 18,      -- Độ cao phía trên Lửa trại / Máy nghiền để item rớt xuống
-	DropSpread = 3.5,     -- Độ tỏa ngang nhẹ để item không chồng dính lên nhau
-	DropStepDelay = 0.03, -- Nghỉ ngắn giữa các lần thả item
+	DropHeight = 20,      -- Độ cao phía trên tâm MainFire / Scrapper để rớt xuống
+	DropSpread = 2.5,     -- Độ tỏa nhẹ quanh vị trí chính giữa
+	DropStepDelay = 0.02, -- Nghỉ ngắn giữa mỗi lần thả
+	AutoLoopDelay = 1.5,  -- Chu kỳ lặp khi bật Auto nguyên liệu / Auto phế liệu
 	EquipInterval = 1.0,
 	ChopDelay = 0.05,
 	ChopMaxRange = 600,
@@ -107,6 +113,8 @@ local state = {
 	AutoChest = false,
 	AutoCoin = false,
 	AutoExploreMap = false,
+	AutoFuel = false,
+	AutoScrap = false,
 }
 
 local isDestroyed = false
@@ -195,12 +203,20 @@ local function setObjectCFrame(obj, targetCF)
 	end
 end
 
--- Xác định vị trí Lửa trại (Campfire)
-local function findCampfirePosition()
+-- Xác định vị trí chính giữa của MainFire
+local function findMainFireCenter()
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if (obj:IsA("Model") or obj:IsA("BasePart")) and string.lower(obj.Name) == "mainfire" then
+			local cf = getBaseCFrame(obj)
+			if cf then
+				return cf.Position
+			end
+		end
+	end
 	for _, obj in ipairs(workspace:GetDescendants()) do
 		if obj:IsA("Model") or obj:IsA("BasePart") then
 			local n = string.lower(obj.Name)
-			if string.find(n, "campfire", 1, true) or string.find(n, "bonfire", 1, true) then
+			if string.find(n, "mainfire", 1, true) or string.find(n, "campfire", 1, true) then
 				local cf = getBaseCFrame(obj)
 				if cf then
 					return cf.Position
@@ -212,12 +228,20 @@ local function findCampfirePosition()
 	return root and root.Position or Vector3.zero
 end
 
--- Xác định vị trí Máy nghiền (Grinder)
-local function findGrinderPosition()
+-- Xác định vị trí chính giữa của Scrapper
+local function findScrapperCenter()
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if (obj:IsA("Model") or obj:IsA("BasePart")) and string.lower(obj.Name) == "scrapper" then
+			local cf = getBaseCFrame(obj)
+			if cf then
+				return cf.Position
+			end
+		end
+	end
 	for _, obj in ipairs(workspace:GetDescendants()) do
 		if obj:IsA("Model") or obj:IsA("BasePart") then
 			local n = string.lower(obj.Name)
-			if string.find(n, "grinder", 1, true) or string.find(n, "scrapper", 1, true) or string.find(n, "shredder", 1, true) then
+			if string.find(n, "scrapper", 1, true) or string.find(n, "grinder", 1, true) then
 				local cf = getBaseCFrame(obj)
 				if cf then
 					return cf.Position
@@ -225,25 +249,27 @@ local function findGrinderPosition()
 			end
 		end
 	end
-	logDebug("Không tìm thấy Grinder, dùng vị trí Lửa trại thay thế")
-	return findCampfirePosition()
+	return findMainFireCenter()
 end
 
--- Thả vật phẩm từ trên cao xuống vị trí đích (Lửa trại hoặc Máy nghiền)
-local function dropMatchingItemsFromAbove(keywordList, targetBasePos, label)
+-- Thả vật phẩm từ trên cao xuống vị trí chính giữa của đích (không lọc chéo)
+local function dropItemsFromAboveToCenter(keywordList, centerPos, label, shouldStopFn)
 	local itemsFolder = workspace:FindFirstChild("Items")
 	local scanRoot = itemsFolder or workspace
 	local droppedCount = 0
 
 	for _, obj in ipairs(scanRoot:GetDescendants()) do
+		if isDestroyed or (shouldStopFn and shouldStopFn()) then
+			break
+		end
 		if (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool")) and matchesAnyKeyword(obj.Name, keywordList) then
 			local cf = getBaseCFrame(obj)
 			if cf then
-				local angle = droppedCount * 1.15
-				local radius = (droppedCount % 4) * (CONFIG.DropSpread * 0.35)
-				local dropPos = targetBasePos + Vector3.new(
+				local angle = droppedCount * 1.1
+				local radius = (droppedCount % 3) * (CONFIG.DropSpread * 0.35)
+				local dropPos = centerPos + Vector3.new(
 					math.cos(angle) * radius,
-					CONFIG.DropHeight + (droppedCount % 5) * 1.2,
+					CONFIG.DropHeight + (droppedCount % 6) * 1.1,
 					math.sin(angle) * radius
 				)
 
@@ -689,7 +715,7 @@ task.spawn(function()
 			local _, humanoid, root = getCharacterParts()
 			if humanoid and root then
 				humanoid.PlatformStand = true
-				local center = findCampfirePosition()
+				local center = findMainFireCenter()
 				angle += 0.28
 				local currentRadius = 60 + ((angle * radiusStep) % CONFIG.MapScanRadius)
 				local targetPos = Vector3.new(
@@ -917,6 +943,36 @@ task.spawn(function()
 	end
 end)
 
+-- Luồng Auto nguyên liệu (thả từ trên xuống tâm MainFire, không lọc bỏ phế liệu)
+task.spawn(function()
+	while not isDestroyed do
+		if state.AutoFuel then
+			dropItemsFromAboveToCenter(
+				FUEL_POOL_NAMES,
+				findMainFireCenter(),
+				"Auto Nguyên liệu -> MainFire",
+				function() return not state.AutoFuel end
+			)
+		end
+		task.wait(CONFIG.AutoLoopDelay)
+	end
+end)
+
+-- Luồng Auto phế liệu (thả từ trên xuống tâm Scrapper, không lọc bỏ nguyên liệu)
+task.spawn(function()
+	while not isDestroyed do
+		if state.AutoScrap then
+			dropItemsFromAboveToCenter(
+				SCRAP_POOL_NAMES,
+				findScrapperCenter(),
+				"Auto Phế liệu -> Scrapper",
+				function() return not state.AutoScrap end
+			)
+		end
+		task.wait(CONFIG.AutoLoopDelay)
+	end
+end)
+
 -- ========================
 -- 4. GỠ TOÀN BỘ MENU & CHỨC NĂNG
 -- ========================
@@ -1010,22 +1066,22 @@ addToggleToCol(c2L, "Auto mở map", 1, function(enabled)
 	end
 end)
 
-addActionToCol(c2L, "Thả All Items -> Lửa trại", 2, function()
-	dropMatchingItemsFromAbove(ALL_ITEMS_NAMES, findCampfirePosition(), "All Items -> Campfire")
+addActionToCol(c2L, "Auto Items -> MainFire", 2, function()
+	dropItemsFromAboveToCenter(ALL_ITEMS_NAMES, findMainFireCenter(), "Auto Items -> MainFire", nil)
 end)
 
-addActionToCol(c2R, "Thả Phế liệu/Gỗ -> Grinder", 1, function()
-	dropMatchingItemsFromAbove(SCRAP_AND_WOOD_NAMES, findGrinderPosition(), "Scrap+Wood -> Grinder")
+addToggleToCol(c2R, "Auto nguyên liệu", 1, function(enabled)
+	state.AutoFuel = enabled
 end)
 
-addActionToCol(c2R, "Thả Nguyên liệu -> Lửa trại", 2, function()
-	dropMatchingItemsFromAbove(CAMPFIRE_FUEL_NAMES, findCampfirePosition(), "Fuel -> Campfire")
+addToggleToCol(c2R, "Auto phế liệu", 2, function(enabled)
+	state.AutoScrap = enabled
 end)
 
-addActionToCol(c3L, "Về lửa trại", 1, function()
+addActionToCol(c3L, "Về MainFire", 1, function()
 	local _, _, root = getCharacterParts()
 	if root then
-		setObjectCFrame(root, CFrame.new(findCampfirePosition() + Vector3.new(0, 3, 0)))
+		setObjectCFrame(root, CFrame.new(findMainFireCenter() + Vector3.new(0, 3, 0)))
 	end
 end)
 
