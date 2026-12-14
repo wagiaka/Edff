@@ -21,8 +21,7 @@ end
 local guiParent = getGuiParent()
 
 -- ========================
--- DANH SÁCH VẬT PHẨM 99 NIGHTS IN THE FOREST
--- (đã bỏ hoàn toàn berry khỏi mọi nhóm)
+-- DANH SÁCH VẬT PHẨM 99 NIGHTS IN THE FOREST (ĐÃ TÁCH BẠCH HOÀN TOÀN)
 -- ========================
 local WEAPON_FILTER_NAMES = {
 	"old axe", "good axe", "ice axe", "strong axe", "corrupted axe", "chainsaw", "admin axe",
@@ -34,32 +33,28 @@ local WEAPON_FILTER_NAMES = {
 	"frozen shuriken", "bouncing blade", "snowball", "snowball cannon",
 }
 
--- Nhóm Phế liệu
+-- 1. Nhóm Phế liệu (CHỈ phế liệu -> Scrapper, không lẫn nguyên liệu hay thức ăn)
 local SCRAP_POOL_NAMES = {
 	"sheet metal", "tyre", "tire", "nut", "bolt", "fan", "old radio", "radio",
 	"washing machine", "old car engine", "car engine", "ufo scrap", "ufo component",
 	"ufo junk", "cultist prototype", "scrap",
-	"wood", "log", "wood log", "wooden chair", "chair",
-	"coal", "fuel canister", "fuel", "oil barrel", "oil", "biofuel",
-	"morsel", "steak", "ribs", "meat", "corpse",
-	"apple", "carrot", "corn", "pumpkin", "chili", "cake", "stew",
-	"pelt", "tusk", "antler", "gem", "medallion", "seed",
 }
 
--- Nhóm Nguyên liệu đốt
+-- 2. Nhóm Nguyên liệu đốt (CHỈ nguyên liệu đốt -> MainFire, không lẫn phế liệu hay thức ăn)
 local FUEL_POOL_NAMES = {
 	"coal", "fuel canister", "fuel", "oil barrel", "oil", "biofuel",
-	"wood", "log", "wood log", "wooden chair", "chair",
-	"morsel", "steak", "ribs", "meat", "corpse",
-	"apple", "carrot", "corn", "pumpkin", "chili", "cake", "stew",
-	"pelt", "tusk", "antler", "gem", "medallion", "seed",
-	"sheet metal", "tyre", "tire", "nut", "bolt", "fan", "old radio", "radio",
-	"washing machine", "old car engine", "car engine", "ufo scrap", "ufo component",
-	"ufo junk", "cultist prototype", "scrap",
+	"wood", "log", "wood log", "wooden chair", "chair", "corpse",
 }
 
--- Toàn bộ Items trên map
-local ALL_ITEMS_NAMES = {
+-- 3. Nhóm Thức ăn riêng biệt (-> MainFire, đã loại bỏ berry)
+local FOOD_POOL_NAMES = {
+	"apple", "carrot", "corn", "pumpkin", "chili", "cake",
+	"morsel", "steak", "ribs", "meat", "stew",
+	"fish", "salmon", "swordfish", "shark",
+}
+
+-- 4. Nhóm Items trang bị / công cụ / nguyên liệu chế tạo (Auto Items -> MainFire)
+local AUTO_ITEMS_POOL_NAMES = {
 	"old axe", "good axe", "ice axe", "strong axe", "corrupted axe", "chainsaw", "admin axe",
 	"spear", "poison spear", "honey spear", "scythe spear", "trident", "katana",
 	"ice sword", "infernal sword", "laser sword", "morningstar", "cultist king mace",
@@ -71,15 +66,18 @@ local ALL_ITEMS_NAMES = {
 	"alien armour", "alien armor", "obsidiron body", "vampire cloak", "riot shield", "shield",
 	"old flashlight", "strong flashlight", "flashlight", "old rod", "good rod", "strong rod", "rod",
 	"taming flute", "flute", "snow shovel", "shovel", "trim kit",
-	"apple", "carrot", "corn", "pumpkin", "chili", "cake", "morsel", "steak", "ribs", "stew",
 	"pelt", "mammoth tusk", "tusk", "antler", "cultist gem", "medallion", "seed",
-	"coal", "fuel canister", "oil barrel", "biofuel",
-	"sheet metal", "tyre", "old radio", "washing machine", "old car engine",
-	"ufo scrap", "ufo component", "ufo junk", "cultist prototype", "wood", "log", "chair",
 }
 
--- Từ bị loại cứng: dính từ nào dưới đây là bỏ qua, bất kể trùng nhóm nào
-local EXCLUDED_WORDS = { "berry", "berries" }
+-- Từ bị loại cứng: berry + toàn bộ từ khóa kiến trúc / sàn nhà / địa hình / công trình
+local EXCLUDED_WORDS = {
+	"berry", "berries",
+	"floor", "ground", "baseplate", "terrain", "map", "platform", "slab", "tile",
+	"wall", "roof", "ceiling", "stair", "stairs", "step", "bridge", "road", "path",
+	"building", "house", "cabin", "shed", "tower", "bunker", "gate", "door", "window", "fence", "pillar",
+	"tree", "foliage", "bush", "grass", "rock", "stone", "boulder", "cliff", "water",
+	"mainfire", "campfire", "bonfire", "scrapper", "grinder", "bench", "anvil", "chest", "spawner", "spawn",
+}
 
 local CONFIG = {
 	WalkSpeed = 40,
@@ -90,19 +88,20 @@ local CONFIG = {
 	MapScanHeight = 45,
 
 	-- Thả vật phẩm
-	DropHeight = 14,        -- Độ cao thả phía trên tâm đích
-	DropHeightStagger = 2,  -- Mỗi vật phẩm cao hơn vật trước một nấc nhỏ (tránh dính chùm)
-	DropSpread = 1.6,       -- Hệ số xoắn ốc quanh tâm
-	DropMaxRadius = 5,      -- Bán kính tối đa quanh tâm
-	DropFallSpeed = 45,     -- Vận tốc rơi ban đầu (studs/s), vật lý lo phần còn lại
-	DropSpin = 3,           -- Xoay nhẹ khi rơi cho tự nhiên
-	DropStepDelay = 0.04,   -- Nghỉ giữa mỗi vật phẩm
-	DropClaimDelay = 0.04,  -- Chờ sau khi xin quyền kéo vật phẩm
-	DropReleaseDelay = 0.15,-- Chờ trước khi nhả quyền kéo
-	DropSkipRadius = 4,     -- Vật đã nằm sát tâm đích thì bỏ qua
+	DropHeight = 14,
+	DropHeightStagger = 2,
+	DropSpread = 1.6,
+	DropMaxRadius = 5,
+	DropFallSpeed = 45,
+	DropSpin = 3,
+	DropStepDelay = 0.04,
+	DropClaimDelay = 0.04,
+	DropReleaseDelay = 0.15,
+	DropSkipRadius = 4,
 	DropSkipHeight = 6,
+	MaxItemPartSize = 28,    -- Giới hạn kích thước tối đa (studs) để chặn tuyệt đối sàn nhà / tường / part lớn
 
-	AutoLoopDelay = 1.5,
+	AutoLoopDelay = 1.2,
 	EquipInterval = 1.0,
 	ChopDelay = 0.05,
 	ChopMaxRange = 600,
@@ -128,6 +127,8 @@ local state = {
 	AutoChest = false,
 	AutoCoin = false,
 	AutoExploreMap = false,
+	AutoItems = false,
+	AutoFood = false,
 	AutoFuel = false,
 	AutoScrap = false,
 }
@@ -151,8 +152,6 @@ end
 
 -- ========================
 -- BỘ LỌC THEO TỪ NGUYÊN (word-boundary)
--- "Donut" không còn dính "nut", "Soil" không dính "oil", "Logo" không dính "log"
--- Tên CamelCase ("OldAxe", "UFOScrap") được tách từ trước khi so.
 -- ========================
 local function normalizeName(name)
 	local s = tostring(name or "")
@@ -189,12 +188,79 @@ end
 local WEAPON_C = compileKeywords(WEAPON_FILTER_NAMES)
 local SCRAP_C = compileKeywords(SCRAP_POOL_NAMES)
 local FUEL_C = compileKeywords(FUEL_POOL_NAMES)
-local ALL_ITEMS_C = compileKeywords(ALL_ITEMS_NAMES)
+local FOOD_C = compileKeywords(FOOD_POOL_NAMES)
+local AUTO_ITEMS_C = compileKeywords(AUTO_ITEMS_POOL_NAMES)
 local EXCLUDED_C = compileKeywords(EXCLUDED_WORDS)
 
-local function isItemAccepted(name, compiledPool)
-	if matchesCompiled(name, EXCLUDED_C) then return false end
-	return matchesCompiled(name, compiledPool)
+local function getItemParts(obj)
+	local parts = {}
+	if obj:IsA("BasePart") then
+		table.insert(parts, obj)
+	end
+	for _, d in ipairs(obj:GetDescendants()) do
+		if d:IsA("BasePart") then
+			table.insert(parts, d)
+		end
+	end
+	return parts
+end
+
+-- Bộ lọc cứng: loại bỏ sàn nhà, công trình, part tĩnh cố định của map
+local function isValidMovableItem(obj)
+	if not obj or not obj.Parent then return false end
+	if not (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool")) then
+		return false
+	end
+
+	-- Loại bỏ các đối tượng thuộc Terrain hoặc nhân vật người chơi
+	if obj:IsA("Terrain") or Players:GetPlayerFromCharacter(obj) then
+		return false
+	end
+
+	-- Kiểm tra từ khóa cấm cứng (sàn nhà, tường, mái, công trình, berry...)
+	if matchesCompiled(obj.Name, EXCLUDED_C) then
+		return false
+	end
+
+	-- Nếu đối tượng có Humanoid còn sống (quái/NPC chưa chết) thì không kéo nhầm như item
+	local hum = obj:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Health > 0 then
+		return false
+	end
+
+	local parts = getItemParts(obj)
+	if #parts == 0 then
+		return false
+	end
+
+	-- Kiểm tra kích thước part & trạng thái cố định cứng (sàn nhà, tường, bệ tĩnh)
+	local hasInteractive = obj:FindFirstChildWhichIsA("ClickDetector", true) ~= nil
+		or obj:FindFirstChildWhichIsA("ProximityPrompt", true) ~= nil
+		or obj:FindFirstChildWhichIsA("DragDetector", true) ~= nil
+		or obj:IsA("Tool")
+
+	local allAnchored = true
+	for _, p in ipairs(parts) do
+		local sz = p.Size
+		if sz.X > CONFIG.MaxItemPartSize or sz.Y > CONFIG.MaxItemPartSize or sz.Z > CONFIG.MaxItemPartSize then
+			return false
+		end
+		if not p.Anchored then
+			allAnchored = false
+		end
+	end
+
+	-- Part đứng lẻ bị neo cứng (Anchored) và không có tương tác nhặt/kéo -> chắc chắn là part tĩnh của map
+	if obj:IsA("BasePart") and allAnchored and not hasInteractive then
+		return false
+	end
+
+	return true
+end
+
+local function isItemAccepted(obj, compiledPool)
+	if not isValidMovableItem(obj) then return false end
+	return matchesCompiled(obj.Name, compiledPool)
 end
 
 local function getCharacterParts()
@@ -226,7 +292,6 @@ local function getBaseCFrame(obj)
 	return nil
 end
 
--- Dời đối tượng tới targetCF (Model dùng PivotTo, nên không cần PrimaryPart)
 local function setObjectCFrame(obj, targetCF)
 	if not obj or not targetCF then return end
 	if obj:IsA("Tool") then
@@ -299,13 +364,9 @@ end
 
 -- ========================
 -- THẢ VẬT PHẨM RƠI VẬT LÝ
--- Lỗi "cứng đơ giữa không trung": vật bị Anchored / không có quyền vật lý nên chỉ đứng yên.
--- Cách sửa: xin quyền kéo -> bỏ Anchored, bật CanCollide -> dời lên cao -> cho vận tốc rơi + xoay -> nhả quyền.
 -- ========================
 local dragStartEvent, dragStopEvent
 
--- [giả định, không có trong dump bạn đưa: tên remote kéo vật phẩm của game; dò theo tên lúc chạy]
--- Nếu không tìm thấy, vẫn thả bình thường nhưng vật có thể không rơi nếu server giữ quyền vật lý.
 local function findDragRemotes()
 	local container = ReplicatedStorage:FindFirstChild("RemoteEvents") or ReplicatedStorage
 	for _, v in ipairs(container:GetDescendants()) do
@@ -317,19 +378,6 @@ local function findDragRemotes()
 			end
 		end
 	end
-end
-
-local function getItemParts(obj)
-	local parts = {}
-	if obj:IsA("BasePart") then
-		table.insert(parts, obj)
-	end
-	for _, d in ipairs(obj:GetDescendants()) do
-		if d:IsA("BasePart") then
-			table.insert(parts, d)
-		end
-	end
-	return parts
 end
 
 local function releaseToPhysics(parts)
@@ -374,8 +422,6 @@ local function dropOneItem(obj, dropPos)
 	return ok
 end
 
--- Chỉ quét con trực tiếp của workspace.Items, không quét cả descendants,
--- nên mảnh con bên trong model không bị bắt nhầm và không bị thả lẻ.
 local function dropItemsFromAboveToCenter(compiledPool, centerPos, label, shouldStopFn)
 	local itemsFolder = workspace:FindFirstChild("Items")
 	if not itemsFolder then
@@ -393,7 +439,7 @@ local function dropItemsFromAboveToCenter(compiledPool, centerPos, label, should
 		if isDestroyed or (shouldStopFn and shouldStopFn()) then
 			break
 		end
-		if (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool")) and isItemAccepted(obj.Name, compiledPool) then
+		if isItemAccepted(obj, compiledPool) then
 			local cf = getBaseCFrame(obj)
 			if cf then
 				local offset = cf.Position - centerPos
@@ -402,7 +448,7 @@ local function dropItemsFromAboveToCenter(compiledPool, centerPos, label, should
 
 				if not alreadyThere then
 					local n = droppedCount + 1
-					local angle = n * 2.399963 -- góc vàng, rải đều không chồng nhau
+					local angle = n * 2.399963
 					local radius = math.min(CONFIG.DropSpread * math.sqrt(n), CONFIG.DropMaxRadius)
 					local dropPos = centerPos + Vector3.new(
 						math.cos(angle) * radius,
@@ -1079,7 +1125,37 @@ task.spawn(function()
 	end
 end)
 
--- Luồng Auto nguyên liệu (thả rơi xuống tâm MainFire)
+-- Luồng Auto Items (tự động hoàn toàn -> MainFire)
+task.spawn(function()
+	while not isDestroyed do
+		if state.AutoItems then
+			dropItemsFromAboveToCenter(
+				AUTO_ITEMS_C,
+				findMainFireCenter(),
+				"Auto Items -> MainFire",
+				function() return not state.AutoItems end
+			)
+		end
+		task.wait(CONFIG.AutoLoopDelay)
+	end
+end)
+
+-- Luồng Auto thức ăn riêng biệt (-> MainFire)
+task.spawn(function()
+	while not isDestroyed do
+		if state.AutoFood then
+			dropItemsFromAboveToCenter(
+				FOOD_C,
+				findMainFireCenter(),
+				"Auto Thức ăn -> MainFire",
+				function() return not state.AutoFood end
+			)
+		end
+		task.wait(CONFIG.AutoLoopDelay)
+	end
+end)
+
+-- Luồng Auto nguyên liệu đốt (-> MainFire, không dính phế liệu hay thức ăn)
 task.spawn(function()
 	while not isDestroyed do
 		if state.AutoFuel then
@@ -1094,7 +1170,7 @@ task.spawn(function()
 	end
 end)
 
--- Luồng Auto phế liệu (thả rơi xuống tâm Scrapper)
+-- Luồng Auto phế liệu (-> Scrapper, không dính nguyên liệu đốt hay thức ăn)
 task.spawn(function()
 	while not isDestroyed do
 		if state.AutoScrap then
@@ -1202,8 +1278,12 @@ addToggleToCol(c2L, "Auto mở map", 1, function(enabled)
 	end
 end)
 
-addActionToCol(c2L, "Auto Items -> MainFire", 2, function()
-	dropItemsFromAboveToCenter(ALL_ITEMS_C, findMainFireCenter(), "Auto Items -> MainFire", nil)
+addToggleToCol(c2L, "Auto Items", 2, function(enabled)
+	state.AutoItems = enabled
+end)
+
+addToggleToCol(c2L, "Auto thức ăn", 3, function(enabled)
+	state.AutoFood = enabled
 end)
 
 addToggleToCol(c2R, "Auto nguyên liệu", 1, function(enabled)
