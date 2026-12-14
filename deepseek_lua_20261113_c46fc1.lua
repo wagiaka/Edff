@@ -36,16 +36,15 @@ local WEAPON_FILTER_NAMES = {
 	"frozen shuriken", "bouncing blade", "snowball", "snowball cannon",
 }
 
--- Phế liệu + Gỗ + Ghế gỗ (tách hẳn khỏi TP nguyên liệu lửa trại)
+-- Phế liệu + Gỗ + Ghế gỗ -> thả xuống Máy nghiền (Grinder)
 local SCRAP_AND_WOOD_NAMES = {
 	"sheet metal", "tyre", "tire", "nut", "bolt", "fan", "old radio", "radio",
 	"washing machine", "old car engine", "car engine", "ufo scrap", "ufo component",
 	"ufo junk", "cultist prototype", "scrap",
-	-- Gỗ & Ghế gỗ theo yêu cầu
 	"wood", "log", "wood log", "wooden chair", "chair",
 }
 
--- Nguyên liệu đốt lửa trại (không gồm Wood/Log/Chair)
+-- Nguyên liệu đốt lửa trại -> thả xuống Lửa trại (Campfire), không gồm Gỗ & Ghế gỗ
 local CAMPFIRE_FUEL_NAMES = {
 	"coal", "fuel canister", "fuel", "oil barrel", "oil", "biofuel",
 	"morsel", "steak", "ribs", "meat", "corpse",
@@ -53,24 +52,19 @@ local CAMPFIRE_FUEL_NAMES = {
 	"pelt", "tusk", "antler", "gem", "medallion", "seed",
 }
 
--- Toàn bộ Items tiêu biểu trên map
+-- Toàn bộ Items -> thả xuống Lửa trại (Campfire)
 local ALL_ITEMS_NAMES = {
-	-- Axes & Weapons
 	"old axe", "good axe", "ice axe", "strong axe", "corrupted axe", "chainsaw", "admin axe",
 	"spear", "poison spear", "honey spear", "scythe spear", "trident", "katana",
 	"ice sword", "infernal sword", "laser sword", "morningstar", "cultist king mace",
 	"obsidiron hammer", "scythe", "vampire scythe", "revolver", "rifle", "tactical shotgun",
 	"crossbow", "infernal crossbow", "blowpipe", "raygun", "laser cannon", "flamethrower",
 	"throwing knife", "kunai", "frozen shuriken", "bouncing blade", "snowball", "snowball cannon",
-	-- Sacks
 	"old sack", "good sack", "infernal sack", "giant sack", "sack",
-	-- Armor & Shield
 	"leather body", "iron body", "thorn body", "poison armour", "poison armor",
 	"alien armour", "alien armor", "obsidiron body", "vampire cloak", "riot shield", "shield",
-	-- Tools
 	"old flashlight", "strong flashlight", "flashlight", "old rod", "good rod", "strong rod", "rod",
 	"taming flute", "flute", "snow shovel", "shovel", "trim kit",
-	-- Food & Crafting/Trade
 	"berry", "apple", "carrot", "corn", "pumpkin", "chili", "cake", "morsel", "steak", "ribs", "stew",
 	"pelt", "mammoth tusk", "tusk", "antler", "cultist gem", "medallion", "seed",
 	"coal", "fuel canister", "oil barrel", "biofuel",
@@ -85,6 +79,9 @@ local CONFIG = {
 	MapScanSpeed = 95,
 	MapScanRadius = 420,
 	MapScanHeight = 45,
+	DropHeight = 18,      -- Độ cao phía trên Lửa trại / Máy nghiền để item rớt xuống
+	DropSpread = 3.5,     -- Độ tỏa ngang nhẹ để item không chồng dính lên nhau
+	DropStepDelay = 0.03, -- Nghỉ ngắn giữa các lần thả item
 	EquipInterval = 1.0,
 	ChopDelay = 0.05,
 	ChopMaxRange = 600,
@@ -172,8 +169,14 @@ end
 local function setObjectCFrame(obj, targetCF)
 	if not obj or not targetCF then return end
 	if obj:IsA("BasePart") then
+		obj.AssemblyLinearVelocity = Vector3.zero
 		obj.CFrame = targetCF
 	elseif obj:IsA("Model") then
+		for _, p in ipairs(obj:GetDescendants()) do
+			if p:IsA("BasePart") then
+				p.AssemblyLinearVelocity = Vector3.zero
+			end
+		end
 		if obj.PrimaryPart then
 			obj:PivotTo(targetCF)
 		else
@@ -186,25 +189,79 @@ local function setObjectCFrame(obj, targetCF)
 	elseif obj:IsA("Tool") then
 		local handle = obj:FindFirstChild("Handle") or obj:FindFirstChildWhichIsA("BasePart", true)
 		if handle then
+			handle.AssemblyLinearVelocity = Vector3.zero
 			handle.CFrame = targetCF
 		end
 	end
 end
 
-local function getCampfirePosition()
+-- Xác định vị trí Lửa trại (Campfire)
+local function findCampfirePosition()
 	for _, obj in ipairs(workspace:GetDescendants()) do
 		if obj:IsA("Model") or obj:IsA("BasePart") then
 			local n = string.lower(obj.Name)
 			if string.find(n, "campfire", 1, true) or string.find(n, "bonfire", 1, true) then
 				local cf = getBaseCFrame(obj)
 				if cf then
-					return cf.Position + Vector3.new(0, 4, 0)
+					return cf.Position
 				end
 			end
 		end
 	end
 	local _, _, root = getCharacterParts()
-	return root and (root.Position + Vector3.new(0, 2, 0)) or Vector3.zero
+	return root and root.Position or Vector3.zero
+end
+
+-- Xác định vị trí Máy nghiền (Grinder)
+local function findGrinderPosition()
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("Model") or obj:IsA("BasePart") then
+			local n = string.lower(obj.Name)
+			if string.find(n, "grinder", 1, true) or string.find(n, "scrapper", 1, true) or string.find(n, "shredder", 1, true) then
+				local cf = getBaseCFrame(obj)
+				if cf then
+					return cf.Position
+				end
+			end
+		end
+	end
+	logDebug("Không tìm thấy Grinder, dùng vị trí Lửa trại thay thế")
+	return findCampfirePosition()
+end
+
+-- Thả vật phẩm từ trên cao xuống vị trí đích (Lửa trại hoặc Máy nghiền)
+local function dropMatchingItemsFromAbove(keywordList, targetBasePos, label)
+	local itemsFolder = workspace:FindFirstChild("Items")
+	local scanRoot = itemsFolder or workspace
+	local droppedCount = 0
+
+	for _, obj in ipairs(scanRoot:GetDescendants()) do
+		if (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool")) and matchesAnyKeyword(obj.Name, keywordList) then
+			local cf = getBaseCFrame(obj)
+			if cf then
+				local angle = droppedCount * 1.15
+				local radius = (droppedCount % 4) * (CONFIG.DropSpread * 0.35)
+				local dropPos = targetBasePos + Vector3.new(
+					math.cos(angle) * radius,
+					CONFIG.DropHeight + (droppedCount % 5) * 1.2,
+					math.sin(angle) * radius
+				)
+
+				local ok = pcall(function()
+					setObjectCFrame(obj, CFrame.new(dropPos))
+				end)
+				if ok then
+					droppedCount += 1
+				end
+				if CONFIG.DropStepDelay > 0 then
+					task.wait(CONFIG.DropStepDelay)
+				end
+			end
+		end
+	end
+
+	logDebug(tostring(label) .. ": thả " .. tostring(droppedCount) .. " vật phẩm từ trên xuống")
+	return droppedCount
 end
 
 -- ========================
@@ -328,7 +385,6 @@ destroyBtn.Font = Enum.Font.GothamBold
 destroyBtn.Parent = header
 Instance.new("UICorner", destroyBtn).CornerRadius = UDim.new(0, 6)
 
--- Kéo menu
 do
 	local dragging = false
 	local dragStart, startPos
@@ -360,7 +416,6 @@ do
 	end))
 end
 
--- Thanh Tab
 local tabBar = Instance.new("Frame")
 tabBar.Size = UDim2.new(1, -16, 0, 32)
 tabBar.Position = UDim2.new(0, 8, 0, 46)
@@ -405,7 +460,6 @@ local function createTabPage(tabName, order)
 	tabBtn.Parent = tabBar
 	Instance.new("UICorner", tabBtn).CornerRadius = UDim.new(0, 6)
 
-	-- Khung 2 cột bên trong mỗi tab
 	local twoColFrame = Instance.new("Frame")
 	twoColFrame.Size = UDim2.new(1, 0, 1, 0)
 	twoColFrame.BackgroundTransparency = 1
@@ -507,7 +561,6 @@ local c1L, c1R = createTabPage("Chính", 1)
 local c2L, c2R = createTabPage("Farm & TP", 2)
 local c3L, c3R = createTabPage("Hệ thống", 3)
 
--- Mở tab đầu tiên mặc định
 tabFrames["Chính"].Visible = true
 tabButtons["Chính"].BackgroundColor3 = Color3.fromRGB(48, 118, 205)
 
@@ -628,7 +681,6 @@ trackConn(RunService.RenderStepped:Connect(function()
 	end
 end))
 
--- Auto mở map: bay vòng xoắn ốc quanh bản đồ
 task.spawn(function()
 	local angle = 0
 	local radiusStep = 45
@@ -637,7 +689,7 @@ task.spawn(function()
 			local _, humanoid, root = getCharacterParts()
 			if humanoid and root then
 				humanoid.PlatformStand = true
-				local center = getCampfirePosition()
+				local center = findCampfirePosition()
 				angle += 0.28
 				local currentRadius = 60 + ((angle * radiusStep) % CONFIG.MapScanRadius)
 				local targetPos = Vector3.new(
@@ -760,35 +812,6 @@ local function getAllCoins()
 	return coins
 end
 
-local function teleportMatchingItems(keywordList, destPos)
-	local itemsFolder = workspace:FindFirstChild("Items")
-	local scanRoot = itemsFolder or workspace
-	local movedCount = 0
-
-	for _, obj in ipairs(scanRoot:GetDescendants()) do
-		if (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool")) and matchesAnyKeyword(obj.Name, keywordList) then
-			local cf = getBaseCFrame(obj)
-			if cf then
-				local offset = Vector3.new(
-					math.random(-5, 5),
-					1 + (movedCount % 4),
-					math.random(-5, 5)
-				)
-				local ok = pcall(function()
-					setObjectCFrame(obj, CFrame.new(destPos + offset))
-				end)
-				if ok then
-					movedCount += 1
-				end
-			end
-		end
-	end
-
-	logDebug("Đã TP " .. tostring(movedCount) .. " vật phẩm")
-	return movedCount
-end
-
--- Luồng Equip vũ khí đã lọc trong balo mỗi 1s
 task.spawn(function()
 	while not isDestroyed do
 		if state.AutoChop or state.KillAura then
@@ -806,7 +829,6 @@ task.spawn(function()
 	end
 end)
 
--- Luồng Auto chặt cây toàn map
 task.spawn(function()
 	while not isDestroyed do
 		if state.AutoChop then
@@ -830,7 +852,6 @@ task.spawn(function()
 	end
 end)
 
--- Luồng Kill aura (lọc vũ khí trong balo)
 task.spawn(function()
 	while not isDestroyed do
 		if state.KillAura then
@@ -854,7 +875,6 @@ task.spawn(function()
 	end
 end)
 
--- Luồng Auto nhặt rương toàn map
 task.spawn(function()
 	while not isDestroyed do
 		if state.AutoChest then
@@ -876,7 +896,6 @@ task.spawn(function()
 	end
 end)
 
--- Luồng Auto nhặt xu
 task.spawn(function()
 	while not isDestroyed do
 		if state.AutoCoin then
@@ -941,7 +960,6 @@ trackConn(destroyBtn.MouseButton1Click:Connect(cleanupAll))
 -- ========================
 -- 5. GẮN CÁC NÚT VÀO 2 CỘT
 -- ========================
--- Tab 1: Chính (Cột trái: Di chuyển | Cột phải: Chiến đấu & Farm)
 addToggleToCol(c1L, "Fly", 1, function(enabled)
 	state.Fly = enabled
 	if enabled and not state.AutoExploreMap then startFly() else stopFly() end
@@ -983,7 +1001,6 @@ addToggleToCol(c1R, "Auto nhặt xu", 4, function(enabled)
 	state.AutoCoin = enabled
 end)
 
--- Tab 2: Farm & TP (Cột trái: Khám phá & Toàn bộ | Cột phải: Phế liệu & Lửa trại)
 addToggleToCol(c2L, "Auto mở map", 1, function(enabled)
 	state.AutoExploreMap = enabled
 	if not enabled then
@@ -993,25 +1010,22 @@ addToggleToCol(c2L, "Auto mở map", 1, function(enabled)
 	end
 end)
 
-addActionToCol(c2L, "TP All Items -> Lửa trại", 2, function()
-	teleportMatchingItems(ALL_ITEMS_NAMES, getCampfirePosition())
+addActionToCol(c2L, "Thả All Items -> Lửa trại", 2, function()
+	dropMatchingItemsFromAbove(ALL_ITEMS_NAMES, findCampfirePosition(), "All Items -> Campfire")
 end)
 
-addActionToCol(c2R, "TP Phế liệu + Gỗ/Ghế", 1, function()
-	local _, _, root = getCharacterParts()
-	local dest = root and (root.Position + Vector3.new(0, 2, 0)) or getCampfirePosition()
-	teleportMatchingItems(SCRAP_AND_WOOD_NAMES, dest)
+addActionToCol(c2R, "Thả Phế liệu/Gỗ -> Grinder", 1, function()
+	dropMatchingItemsFromAbove(SCRAP_AND_WOOD_NAMES, findGrinderPosition(), "Scrap+Wood -> Grinder")
 end)
 
-addActionToCol(c2R, "TP Nguyên liệu lửa trại", 2, function()
-	teleportMatchingItems(CAMPFIRE_FUEL_NAMES, getCampfirePosition())
+addActionToCol(c2R, "Thả Nguyên liệu -> Lửa trại", 2, function()
+	dropMatchingItemsFromAbove(CAMPFIRE_FUEL_NAMES, findCampfirePosition(), "Fuel -> Campfire")
 end)
 
--- Tab 3: Hệ thống
 addActionToCol(c3L, "Về lửa trại", 1, function()
 	local _, _, root = getCharacterParts()
 	if root then
-		setObjectCFrame(root, CFrame.new(getCampfirePosition()))
+		setObjectCFrame(root, CFrame.new(findCampfirePosition() + Vector3.new(0, 3, 0)))
 	end
 end)
 
