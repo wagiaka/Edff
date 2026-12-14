@@ -20,22 +20,83 @@ end
 
 local guiParent = getGuiParent()
 
+-- ========================
+-- DANH SÁCH VẬT PHẨM 99 NIGHTS IN THE FOREST
+-- ========================
+local WEAPON_FILTER_NAMES = {
+	-- Axes
+	"old axe", "good axe", "ice axe", "strong axe", "corrupted axe", "chainsaw", "admin axe",
+	-- Melee Weapons
+	"spear", "poison spear", "honey spear", "scythe spear", "trident", "katana",
+	"ice sword", "infernal sword", "laser sword", "morningstar", "cultist king mace",
+	"obsidiron hammer", "scythe", "vampire scythe",
+	-- Ranged & Thrown Weapons
+	"revolver", "rifle", "tactical shotgun", "crossbow", "infernal crossbow", "blowpipe",
+	"raygun", "laser cannon", "flamethrower", "throwing knife", "kunai",
+	"frozen shuriken", "bouncing blade", "snowball", "snowball cannon",
+}
+
+-- Phế liệu + Gỗ + Ghế gỗ (tách hẳn khỏi TP nguyên liệu lửa trại)
+local SCRAP_AND_WOOD_NAMES = {
+	"sheet metal", "tyre", "tire", "nut", "bolt", "fan", "old radio", "radio",
+	"washing machine", "old car engine", "car engine", "ufo scrap", "ufo component",
+	"ufo junk", "cultist prototype", "scrap",
+	-- Gỗ & Ghế gỗ theo yêu cầu
+	"wood", "log", "wood log", "wooden chair", "chair",
+}
+
+-- Nguyên liệu đốt lửa trại (không gồm Wood/Log/Chair)
+local CAMPFIRE_FUEL_NAMES = {
+	"coal", "fuel canister", "fuel", "oil barrel", "oil", "biofuel",
+	"morsel", "steak", "ribs", "meat", "corpse",
+	"berry", "apple", "carrot", "corn", "pumpkin", "chili", "cake", "stew",
+	"pelt", "tusk", "antler", "gem", "medallion", "seed",
+}
+
+-- Toàn bộ Items tiêu biểu trên map
+local ALL_ITEMS_NAMES = {
+	-- Axes & Weapons
+	"old axe", "good axe", "ice axe", "strong axe", "corrupted axe", "chainsaw", "admin axe",
+	"spear", "poison spear", "honey spear", "scythe spear", "trident", "katana",
+	"ice sword", "infernal sword", "laser sword", "morningstar", "cultist king mace",
+	"obsidiron hammer", "scythe", "vampire scythe", "revolver", "rifle", "tactical shotgun",
+	"crossbow", "infernal crossbow", "blowpipe", "raygun", "laser cannon", "flamethrower",
+	"throwing knife", "kunai", "frozen shuriken", "bouncing blade", "snowball", "snowball cannon",
+	-- Sacks
+	"old sack", "good sack", "infernal sack", "giant sack", "sack",
+	-- Armor & Shield
+	"leather body", "iron body", "thorn body", "poison armour", "poison armor",
+	"alien armour", "alien armor", "obsidiron body", "vampire cloak", "riot shield", "shield",
+	-- Tools
+	"old flashlight", "strong flashlight", "flashlight", "old rod", "good rod", "strong rod", "rod",
+	"taming flute", "flute", "snow shovel", "shovel", "trim kit",
+	-- Food & Crafting/Trade
+	"berry", "apple", "carrot", "corn", "pumpkin", "chili", "cake", "morsel", "steak", "ribs", "stew",
+	"pelt", "mammoth tusk", "tusk", "antler", "cultist gem", "medallion", "seed",
+	"coal", "fuel canister", "oil barrel", "biofuel",
+	"sheet metal", "tyre", "old radio", "washing machine", "old car engine",
+	"ufo scrap", "ufo component", "ufo junk", "cultist prototype", "wood", "log", "chair",
+}
+
 local CONFIG = {
 	WalkSpeed = 40,
 	JumpPower = 95,
 	FlySpeed = 55,
+	MapScanSpeed = 95,
+	MapScanRadius = 420,
+	MapScanHeight = 45,
 	EquipInterval = 1.0,
 	ChopDelay = 0.05,
-	ChopMaxRange = 500,
+	ChopMaxRange = 600,
 	KillAuraDelay = 0.07,
-	KillAuraRange = 60,
+	KillAuraRange = 65,
 	ChestDelay = 0.2,
 	CoinDelay = 0.15,
 	ChestKeyword = "Chest",
 	CoinKeyword = "Coin",
 	TreeId = "14_12160995071",
 	MobId = "2_12160995071",
-	DebugLog = true,
+	DebugLog = false,
 }
 
 local state = {
@@ -48,6 +109,7 @@ local state = {
 	KillAura = false,
 	AutoChest = false,
 	AutoCoin = false,
+	AutoExploreMap = false,
 }
 
 local isDestroyed = false
@@ -63,8 +125,19 @@ end
 
 local function logDebug(msg)
 	if CONFIG.DebugLog and not isDestroyed then
-		warn("[MENU DEBUG]: " .. tostring(msg))
+		warn("[99N MENU]: " .. tostring(msg))
 	end
+end
+
+local function matchesAnyKeyword(name, list)
+	if not name then return false end
+	local lower = string.lower(name)
+	for _, kw in ipairs(list) do
+		if string.find(lower, kw, 1, true) then
+			return true
+		end
+	end
+	return false
 end
 
 local function getCharacterParts()
@@ -87,10 +160,88 @@ local function getBaseCFrame(obj)
 		if part then
 			return part.CFrame
 		end
+	elseif obj:IsA("Tool") then
+		local handle = obj:FindFirstChild("Handle") or obj:FindFirstChildWhichIsA("BasePart", true)
+		if handle then
+			return handle.CFrame
+		end
 	end
 	return nil
 end
 
+local function setObjectCFrame(obj, targetCF)
+	if not obj or not targetCF then return end
+	if obj:IsA("BasePart") then
+		obj.CFrame = targetCF
+	elseif obj:IsA("Model") then
+		if obj.PrimaryPart then
+			obj:PivotTo(targetCF)
+		else
+			local part = obj:FindFirstChildWhichIsA("BasePart", true)
+			if part then
+				local offset = part.CFrame:ToObjectSpace(obj:GetBoundingBox())
+				part.CFrame = targetCF * offset:Inverse()
+			end
+		end
+	elseif obj:IsA("Tool") then
+		local handle = obj:FindFirstChild("Handle") or obj:FindFirstChildWhichIsA("BasePart", true)
+		if handle then
+			handle.CFrame = targetCF
+		end
+	end
+end
+
+local function getCampfirePosition()
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("Model") or obj:IsA("BasePart") then
+			local n = string.lower(obj.Name)
+			if string.find(n, "campfire", 1, true) or string.find(n, "bonfire", 1, true) then
+				local cf = getBaseCFrame(obj)
+				if cf then
+					return cf.Position + Vector3.new(0, 4, 0)
+				end
+			end
+		end
+	end
+	local _, _, root = getCharacterParts()
+	return root and (root.Position + Vector3.new(0, 2, 0)) or Vector3.zero
+end
+
+-- ========================
+-- BỘ LỌC VŨ KHÍ TRONG BALO
+-- ========================
+local function getFilteredWeaponsInBag()
+	local found = {}
+	local containers = {
+		player:FindFirstChild("Backpack"),
+		player:FindFirstChild("Inventory"),
+		player.Character,
+	}
+
+	for _, bag in ipairs(containers) do
+		if bag then
+			for _, item in ipairs(bag:GetChildren()) do
+				if matchesAnyKeyword(item.Name, WEAPON_FILTER_NAMES) then
+					table.insert(found, item)
+				end
+			end
+		end
+	end
+
+	return found
+end
+
+local function getActiveWeapon()
+	local weapons = getFilteredWeaponsInBag()
+	if #weapons > 0 then
+		return weapons[1], weapons
+	end
+	return nil, {}
+end
+
+-- ========================
+-- TỰ DÒ REMOTES
+-- ========================
 local function findRemotes()
 	local equipEv, damageEv, chestEv, coinEv
 	local container = ReplicatedStorage:FindFirstChild("RemoteEvents") or ReplicatedStorage
@@ -110,91 +261,74 @@ end
 
 local equipEvent, damageEvent, chestEvent, coinEvent = findRemotes()
 
-local function getAxe()
-	local inv = player:FindFirstChild("Inventory")
-	if inv and inv:FindFirstChild("Old Axe") then
-		return inv["Old Axe"]
-	end
-	local backpack = player:FindFirstChild("Backpack")
-	if backpack and backpack:FindFirstChild("Old Axe") then
-		return backpack["Old Axe"]
-	end
-	local char = player.Character
-	if char and char:FindFirstChild("Old Axe") then
-		return char["Old Axe"]
-	end
-	return nil
-end
-
 -- ========================
--- 1. GIAO DIỆN MOBILE MENU
+-- 1. GIAO DIỆN 2 CỘT + TABS
 -- ========================
-local oldGui = guiParent:FindFirstChild("MobileCheatMenuFull")
+local oldGui = guiParent:FindFirstChild("NinetyNineNightsMenu")
 if oldGui then oldGui:Destroy() end
 
 screenGui = Instance.new("ScreenGui")
-screenGui.Name = "MobileCheatMenuFull"
+screenGui.Name = "NinetyNineNightsMenu"
 screenGui.ResetOnSpawn = false
 screenGui.IgnoreGuiInset = true
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.Parent = guiParent
 
+local MENU_W, MENU_H = 330, 380
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
-mainFrame.Size = UDim2.new(0, 240, 0, 390)
-mainFrame.Position = UDim2.new(0.04, 0, 0.16, 0)
-mainFrame.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
+mainFrame.Size = UDim2.new(0, MENU_W, 0, MENU_H)
+mainFrame.Position = UDim2.new(0.03, 0, 0.14, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
 mainFrame.BorderSizePixel = 0
 mainFrame.Parent = screenGui
-
 Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 10)
 
 local stroke = Instance.new("UIStroke", mainFrame)
-stroke.Color = Color3.fromRGB(70, 76, 92)
+stroke.Color = Color3.fromRGB(68, 74, 90)
 stroke.Thickness = 1
 
 local header = Instance.new("Frame")
-header.Size = UDim2.new(1, 0, 0, 42)
-header.BackgroundColor3 = Color3.fromRGB(15, 17, 21)
+header.Size = UDim2.new(1, 0, 0, 40)
+header.BackgroundColor3 = Color3.fromRGB(14, 16, 20)
 header.BorderSizePixel = 0
 header.Parent = mainFrame
-
 Instance.new("UICorner", header).CornerRadius = UDim.new(0, 10)
 
 local titleLabel = Instance.new("TextLabel")
-titleLabel.Size = UDim2.new(1, -86, 1, 0)
+titleLabel.Size = UDim2.new(1, -90, 1, 0)
 titleLabel.Position = UDim2.new(0, 12, 0, 0)
 titleLabel.BackgroundTransparency = 1
-titleLabel.Text = "MOBILE MENU"
+titleLabel.Text = "99 NIGHTS • MOBILE"
 titleLabel.TextColor3 = Color3.fromRGB(245, 248, 252)
-titleLabel.TextSize = 14
+titleLabel.TextSize = 13
 titleLabel.Font = Enum.Font.GothamBold
 titleLabel.TextXAlignment = Enum.TextXAlignment.Left
 titleLabel.Parent = header
 
 local minimizeBtn = Instance.new("TextButton")
-minimizeBtn.Size = UDim2.new(0, 32, 0, 30)
-minimizeBtn.Position = UDim2.new(1, -74, 0.5, -15)
-minimizeBtn.BackgroundColor3 = Color3.fromRGB(45, 50, 62)
+minimizeBtn.Size = UDim2.new(0, 32, 0, 28)
+minimizeBtn.Position = UDim2.new(1, -74, 0.5, -14)
+minimizeBtn.BackgroundColor3 = Color3.fromRGB(44, 49, 60)
 minimizeBtn.Text = "-"
 minimizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-minimizeBtn.TextSize = 18
+minimizeBtn.TextSize = 16
 minimizeBtn.Font = Enum.Font.GothamBold
 minimizeBtn.Parent = header
 Instance.new("UICorner", minimizeBtn).CornerRadius = UDim.new(0, 6)
 
 local destroyBtn = Instance.new("TextButton")
-destroyBtn.Size = UDim2.new(0, 32, 0, 30)
-destroyBtn.Position = UDim2.new(1, -38, 0.5, -15)
-destroyBtn.BackgroundColor3 = Color3.fromRGB(165, 42, 42)
+destroyBtn.Size = UDim2.new(0, 32, 0, 28)
+destroyBtn.Position = UDim2.new(1, -38, 0.5, -14)
+destroyBtn.BackgroundColor3 = Color3.fromRGB(168, 42, 42)
 destroyBtn.Text = "X"
 destroyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-destroyBtn.TextSize = 14
+destroyBtn.TextSize = 13
 destroyBtn.Font = Enum.Font.GothamBold
 destroyBtn.Parent = header
 Instance.new("UICorner", destroyBtn).CornerRadius = UDim.new(0, 6)
 
--- Kéo menu mượt trên Mobile & PC
+-- Kéo menu
 do
 	local dragging = false
 	local dragStart, startPos
@@ -226,55 +360,159 @@ do
 	end))
 end
 
-local scrollFrame = Instance.new("ScrollingFrame")
-scrollFrame.Size = UDim2.new(1, -12, 1, -50)
-scrollFrame.Position = UDim2.new(0, 6, 0, 46)
-scrollFrame.BackgroundTransparency = 1
-scrollFrame.ScrollBarThickness = 4
-scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
-scrollFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
-scrollFrame.Parent = mainFrame
+-- Thanh Tab
+local tabBar = Instance.new("Frame")
+tabBar.Size = UDim2.new(1, -16, 0, 32)
+tabBar.Position = UDim2.new(0, 8, 0, 46)
+tabBar.BackgroundColor3 = Color3.fromRGB(17, 19, 25)
+tabBar.BorderSizePixel = 0
+tabBar.Parent = mainFrame
+Instance.new("UICorner", tabBar).CornerRadius = UDim.new(0, 7)
 
-local layout = Instance.new("UIListLayout", scrollFrame)
-layout.Padding = UDim.new(0, 7)
-layout.SortOrder = Enum.SortOrder.LayoutOrder
+local tabLayout = Instance.new("UIListLayout", tabBar)
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.Padding = UDim.new(0, 4)
+tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+local contentArea = Instance.new("Frame")
+contentArea.Size = UDim2.new(1, -16, 1, -86)
+contentArea.Position = UDim2.new(0, 8, 0, 82)
+contentArea.BackgroundTransparency = 1
+contentArea.Parent = mainFrame
 
 local isMinimized = false
 trackConn(minimizeBtn.MouseButton1Click:Connect(function()
 	isMinimized = not isMinimized
-	scrollFrame.Visible = not isMinimized
+	tabBar.Visible = not isMinimized
+	contentArea.Visible = not isMinimized
 	minimizeBtn.Text = isMinimized and "+" or "-"
-	mainFrame.Size = isMinimized and UDim2.new(0, 240, 0, 42) or UDim2.new(0, 240, 0, 390)
+	mainFrame.Size = isMinimized and UDim2.new(0, MENU_W, 0, 40) or UDim2.new(0, MENU_W, 0, MENU_H)
 end))
 
-local function createToggle(labelText, order, callback)
+local tabFrames = {}
+local tabButtons = {}
+
+local function createTabPage(tabName, order)
+	local tabBtn = Instance.new("TextButton")
+	tabBtn.Size = UDim2.new(1 / 3, -3, 1, 0)
+	tabBtn.LayoutOrder = order
+	tabBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 50)
+	tabBtn.BorderSizePixel = 0
+	tabBtn.Text = tabName
+	tabBtn.TextColor3 = Color3.fromRGB(220, 226, 234)
+	tabBtn.TextSize = 12
+	tabBtn.Font = Enum.Font.GothamBold
+	tabBtn.Parent = tabBar
+	Instance.new("UICorner", tabBtn).CornerRadius = UDim.new(0, 6)
+
+	-- Khung 2 cột bên trong mỗi tab
+	local twoColFrame = Instance.new("Frame")
+	twoColFrame.Size = UDim2.new(1, 0, 1, 0)
+	twoColFrame.BackgroundTransparency = 1
+	twoColFrame.Visible = false
+	twoColFrame.Parent = contentArea
+
+	local leftCol = Instance.new("ScrollingFrame")
+	leftCol.Name = "LeftCol"
+	leftCol.Size = UDim2.new(0.5, -4, 1, 0)
+	leftCol.Position = UDim2.new(0, 0, 0, 0)
+	leftCol.BackgroundTransparency = 1
+	leftCol.ScrollBarThickness = 3
+	leftCol.CanvasSize = UDim2.new(0, 0, 0, 0)
+	leftCol.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	leftCol.Parent = twoColFrame
+
+	local rightCol = Instance.new("ScrollingFrame")
+	rightCol.Name = "RightCol"
+	rightCol.Size = UDim2.new(0.5, -4, 1, 0)
+	rightCol.Position = UDim2.new(0.5, 4, 0, 0)
+	rightCol.BackgroundTransparency = 1
+	rightCol.ScrollBarThickness = 3
+	rightCol.CanvasSize = UDim2.new(0, 0, 0, 0)
+	rightCol.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	rightCol.Parent = twoColFrame
+
+	local lLayout = Instance.new("UIListLayout", leftCol)
+	lLayout.Padding = UDim.new(0, 6)
+	lLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+	local rLayout = Instance.new("UIListLayout", rightCol)
+	rLayout.Padding = UDim.new(0, 6)
+	rLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+	tabFrames[tabName] = twoColFrame
+	tabButtons[tabName] = tabBtn
+
+	trackConn(tabBtn.MouseButton1Click:Connect(function()
+		for name, page in pairs(tabFrames) do
+			page.Visible = (name == tabName)
+			tabButtons[name].BackgroundColor3 = (name == tabName)
+				and Color3.fromRGB(48, 118, 205)
+				or Color3.fromRGB(36, 40, 50)
+		end
+	end))
+
+	return leftCol, rightCol
+end
+
+local function addToggleToCol(parentCol, labelText, order, callback)
 	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1, -6, 0, 44)
+	btn.Size = UDim2.new(1, -4, 0, 40)
 	btn.LayoutOrder = order
-	btn.BackgroundColor3 = Color3.fromRGB(38, 42, 52)
+	btn.BackgroundColor3 = Color3.fromRGB(36, 40, 50)
 	btn.BorderSizePixel = 0
 	btn.Text = labelText .. ": TẮT"
-	btn.TextColor3 = Color3.fromRGB(225, 230, 238)
-	btn.TextSize = 14
+	btn.TextColor3 = Color3.fromRGB(228, 232, 240)
+	btn.TextSize = 12
+	btn.TextWrapped = true
 	btn.Font = Enum.Font.GothamSemibold
-	btn.Parent = scrollFrame
-	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+	btn.Parent = parentCol
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 7)
 
 	local active = false
 	trackConn(btn.MouseButton1Click:Connect(function()
 		if isDestroyed then return end
 		active = not active
-		btn.BackgroundColor3 = active and Color3.fromRGB(32, 145, 92) or Color3.fromRGB(38, 42, 52)
+		btn.BackgroundColor3 = active and Color3.fromRGB(32, 145, 92) or Color3.fromRGB(36, 40, 50)
 		btn.Text = labelText .. (active and ": BẬT" or ": TẮT")
-		logDebug(labelText .. " -> " .. (active and "BẬT" or "TẮT"))
 		task.spawn(function()
 			callback(active)
 		end)
 	end))
 end
 
+local function addActionToCol(parentCol, labelText, order, callback)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -4, 0, 40)
+	btn.LayoutOrder = order
+	btn.BackgroundColor3 = Color3.fromRGB(54, 62, 82)
+	btn.BorderSizePixel = 0
+	btn.Text = labelText
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.TextSize = 12
+	btn.TextWrapped = true
+	btn.Font = Enum.Font.GothamBold
+	btn.Parent = parentCol
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 7)
+
+	trackConn(btn.MouseButton1Click:Connect(function()
+		if isDestroyed then return end
+		task.spawn(function()
+			callback()
+		end)
+	end))
+end
+
+local c1L, c1R = createTabPage("Chính", 1)
+local c2L, c2R = createTabPage("Farm & TP", 2)
+local c3L, c3R = createTabPage("Hệ thống", 3)
+
+-- Mở tab đầu tiên mặc định
+tabFrames["Chính"].Visible = true
+tabButtons["Chính"].BackgroundColor3 = Color3.fromRGB(48, 118, 205)
+
 -- ========================
--- 2. LOGIC DI CHUYỂN & BAY
+-- 2. LOGIC DI CHUYỂN, BAY & MỞ MAP
 -- ========================
 local flyBV, flyBG
 
@@ -328,7 +566,7 @@ trackConn(UserInputService.JumpRequest:Connect(function()
 end))
 
 trackConn(RunService.Stepped:Connect(function()
-	if isDestroyed or not state.NoClip then return end
+	if isDestroyed or not (state.NoClip or state.AutoExploreMap) then return end
 	local char = player.Character
 	if not char then return end
 	for _, part in ipairs(char:GetDescendants()) do
@@ -354,7 +592,7 @@ trackConn(RunService.RenderStepped:Connect(function()
 		end
 	end
 
-	if state.Fly then
+	if state.Fly and not state.AutoExploreMap then
 		if not flyBV or not flyBG or flyBV.Parent ~= root or flyBG.Parent ~= root then
 			startFly()
 		end
@@ -390,8 +628,36 @@ trackConn(RunService.RenderStepped:Connect(function()
 	end
 end))
 
+-- Auto mở map: bay vòng xoắn ốc quanh bản đồ
+task.spawn(function()
+	local angle = 0
+	local radiusStep = 45
+	while not isDestroyed do
+		if state.AutoExploreMap then
+			local _, humanoid, root = getCharacterParts()
+			if humanoid and root then
+				humanoid.PlatformStand = true
+				local center = getCampfirePosition()
+				angle += 0.28
+				local currentRadius = 60 + ((angle * radiusStep) % CONFIG.MapScanRadius)
+				local targetPos = Vector3.new(
+					center.X + math.cos(angle) * currentRadius,
+					center.Y + CONFIG.MapScanHeight,
+					center.Z + math.sin(angle) * currentRadius
+				)
+				local dir = (targetPos - root.Position)
+				if dir.Magnitude > 1 then
+					root.CFrame = CFrame.lookAt(root.Position:Lerp(targetPos, 0.25), targetPos)
+					root.AssemblyLinearVelocity = dir.Unit * CONFIG.MapScanSpeed
+				end
+			end
+		end
+		task.wait(0.06)
+	end
+end)
+
 -- ========================
--- 3. CHẶT CÂY, KILL AURA, NHẶT RƯƠNG & NHẶT XU
+-- 3. CHẶT CÂY, KILL AURA, RƯƠNG, XU & TP
 -- ========================
 local function getFoliageContainer()
 	local map = workspace:FindFirstChild("Map")
@@ -494,19 +760,45 @@ local function getAllCoins()
 	return coins
 end
 
--- Luồng Equip mỗi 1s
+local function teleportMatchingItems(keywordList, destPos)
+	local itemsFolder = workspace:FindFirstChild("Items")
+	local scanRoot = itemsFolder or workspace
+	local movedCount = 0
+
+	for _, obj in ipairs(scanRoot:GetDescendants()) do
+		if (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool")) and matchesAnyKeyword(obj.Name, keywordList) then
+			local cf = getBaseCFrame(obj)
+			if cf then
+				local offset = Vector3.new(
+					math.random(-5, 5),
+					1 + (movedCount % 4),
+					math.random(-5, 5)
+				)
+				local ok = pcall(function()
+					setObjectCFrame(obj, CFrame.new(destPos + offset))
+				end)
+				if ok then
+					movedCount += 1
+				end
+			end
+		end
+	end
+
+	logDebug("Đã TP " .. tostring(movedCount) .. " vật phẩm")
+	return movedCount
+end
+
+-- Luồng Equip vũ khí đã lọc trong balo mỗi 1s
 task.spawn(function()
 	while not isDestroyed do
 		if state.AutoChop or state.KillAura then
 			if not equipEvent or not damageEvent or not chestEvent or not coinEvent then
 				equipEvent, damageEvent, chestEvent, coinEvent = findRemotes()
 			end
-			local axe = getAxe()
-			if not axe then
-				logDebug("Không tìm thấy Old Axe")
-			elseif equipEvent then
+			local weapon = getActiveWeapon()
+			if weapon and equipEvent then
 				pcall(function()
-					equipEvent:FireServer("FireAllClients", axe)
+					equipEvent:FireServer("FireAllClients", weapon)
 				end)
 			end
 		end
@@ -514,20 +806,20 @@ task.spawn(function()
 	end
 end)
 
--- Luồng Auto chặt cây
+-- Luồng Auto chặt cây toàn map
 task.spawn(function()
 	while not isDestroyed do
 		if state.AutoChop then
 			if not damageEvent then equipEvent, damageEvent, chestEvent, coinEvent = findRemotes() end
-			local axe = getAxe()
+			local weapon = getActiveWeapon()
 			local _, _, root = getCharacterParts()
-			if axe and root and damageEvent then
+			if weapon and root and damageEvent then
 				local trees = getAllTreesSorted(root.Position)
 				for _, tree in ipairs(trees) do
 					if isDestroyed or not state.AutoChop then break end
 					if tree.obj and tree.obj.Parent then
 						pcall(function()
-							damageEvent:InvokeServer(tree.obj, axe, CONFIG.TreeId, tree.cf, false)
+							damageEvent:InvokeServer(tree.obj, weapon, CONFIG.TreeId, tree.cf, false)
 						end)
 					end
 					task.wait(CONFIG.ChopDelay)
@@ -538,20 +830,20 @@ task.spawn(function()
 	end
 end)
 
--- Luồng Kill aura
+-- Luồng Kill aura (lọc vũ khí trong balo)
 task.spawn(function()
 	while not isDestroyed do
 		if state.KillAura then
 			if not damageEvent then equipEvent, damageEvent, chestEvent, coinEvent = findRemotes() end
-			local axe = getAxe()
+			local weapon = getActiveWeapon()
 			local _, _, root = getCharacterParts()
-			if axe and root and damageEvent then
+			if weapon and root and damageEvent then
 				local targets = getKillAuraTargets(root.Position)
 				for _, target in ipairs(targets) do
 					if isDestroyed or not state.KillAura then break end
 					if target.obj and target.obj.Parent then
 						pcall(function()
-							damageEvent:InvokeServer(target.obj, axe, CONFIG.MobId, target.cf, false)
+							damageEvent:InvokeServer(target.obj, weapon, CONFIG.MobId, target.cf, false)
 						end)
 					end
 					task.wait(CONFIG.KillAuraDelay)
@@ -584,7 +876,7 @@ task.spawn(function()
 	end
 end)
 
--- Luồng Auto nhặt xu (bao gồm cả nil instances)
+-- Luồng Auto nhặt xu
 task.spawn(function()
 	while not isDestroyed do
 		if state.AutoCoin then
@@ -647,45 +939,82 @@ end
 trackConn(destroyBtn.MouseButton1Click:Connect(cleanupAll))
 
 -- ========================
--- 5. GẮN CÁC NÚT
+-- 5. GẮN CÁC NÚT VÀO 2 CỘT
 -- ========================
-createToggle("Fly", 1, function(enabled)
+-- Tab 1: Chính (Cột trái: Di chuyển | Cột phải: Chiến đấu & Farm)
+addToggleToCol(c1L, "Fly", 1, function(enabled)
 	state.Fly = enabled
-	if enabled then startFly() else stopFly() end
+	if enabled and not state.AutoExploreMap then startFly() else stopFly() end
 end)
 
-createToggle("Speed", 2, function(enabled)
+addToggleToCol(c1L, "Speed", 2, function(enabled)
 	state.Speed = enabled
 	local _, humanoid = getCharacterParts()
 	if humanoid and not enabled then humanoid.WalkSpeed = 16 end
 end)
 
-createToggle("Nhảy cao", 3, function(enabled)
+addToggleToCol(c1L, "Nhảy cao", 3, function(enabled)
 	state.HighJump = enabled
 	local _, humanoid = getCharacterParts()
 	if humanoid and not enabled then humanoid.JumpPower = 50 end
 end)
 
-createToggle("Nhảy vô tận", 4, function(enabled)
+addToggleToCol(c1L, "Nhảy vô tận", 4, function(enabled)
 	state.InfiniteJump = enabled
 end)
 
-createToggle("Đi xuyên tường", 5, function(enabled)
+addToggleToCol(c1L, "Đi xuyên tường", 5, function(enabled)
 	state.NoClip = enabled
 end)
 
-createToggle("Auto chặt cây", 6, function(enabled)
-	state.AutoChop = enabled
-end)
-
-createToggle("Kill aura", 7, function(enabled)
+addToggleToCol(c1R, "Kill aura", 1, function(enabled)
 	state.KillAura = enabled
 end)
 
-createToggle("Auto nhặt rương", 8, function(enabled)
+addToggleToCol(c1R, "Auto chặt cây", 2, function(enabled)
+	state.AutoChop = enabled
+end)
+
+addToggleToCol(c1R, "Auto nhặt rương", 3, function(enabled)
 	state.AutoChest = enabled
 end)
 
-createToggle("Auto nhặt xu", 9, function(enabled)
+addToggleToCol(c1R, "Auto nhặt xu", 4, function(enabled)
 	state.AutoCoin = enabled
+end)
+
+-- Tab 2: Farm & TP (Cột trái: Khám phá & Toàn bộ | Cột phải: Phế liệu & Lửa trại)
+addToggleToCol(c2L, "Auto mở map", 1, function(enabled)
+	state.AutoExploreMap = enabled
+	if not enabled then
+		local _, humanoid, root = getCharacterParts()
+		if humanoid then humanoid.PlatformStand = false end
+		if root then root.AssemblyLinearVelocity = Vector3.zero end
+	end
+end)
+
+addActionToCol(c2L, "TP All Items -> Lửa trại", 2, function()
+	teleportMatchingItems(ALL_ITEMS_NAMES, getCampfirePosition())
+end)
+
+addActionToCol(c2R, "TP Phế liệu + Gỗ/Ghế", 1, function()
+	local _, _, root = getCharacterParts()
+	local dest = root and (root.Position + Vector3.new(0, 2, 0)) or getCampfirePosition()
+	teleportMatchingItems(SCRAP_AND_WOOD_NAMES, dest)
+end)
+
+addActionToCol(c2R, "TP Nguyên liệu lửa trại", 2, function()
+	teleportMatchingItems(CAMPFIRE_FUEL_NAMES, getCampfirePosition())
+end)
+
+-- Tab 3: Hệ thống
+addActionToCol(c3L, "Về lửa trại", 1, function()
+	local _, _, root = getCharacterParts()
+	if root then
+		setObjectCFrame(root, CFrame.new(getCampfirePosition()))
+	end
+end)
+
+addActionToCol(c3R, "Ẩn & Gỡ toàn bộ", 1, function()
+	cleanupAll()
 end)
