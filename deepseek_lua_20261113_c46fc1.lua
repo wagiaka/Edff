@@ -22,6 +22,7 @@ local guiParent = getGuiParent()
 
 -- ========================
 -- DANH SÁCH VẬT PHẨM 99 NIGHTS IN THE FOREST
+-- (đã bỏ hoàn toàn berry khỏi mọi nhóm)
 -- ========================
 local WEAPON_FILTER_NAMES = {
 	"old axe", "good axe", "ice axe", "strong axe", "corrupted axe", "chainsaw", "admin axe",
@@ -33,7 +34,7 @@ local WEAPON_FILTER_NAMES = {
 	"frozen shuriken", "bouncing blade", "snowball", "snowball cannon",
 }
 
--- Nhóm Phế liệu (không lọc bỏ nguyên liệu; gồm cả phế liệu, gỗ, ghế gỗ)
+-- Nhóm Phế liệu
 local SCRAP_POOL_NAMES = {
 	"sheet metal", "tyre", "tire", "nut", "bolt", "fan", "old radio", "radio",
 	"washing machine", "old car engine", "car engine", "ufo scrap", "ufo component",
@@ -41,16 +42,16 @@ local SCRAP_POOL_NAMES = {
 	"wood", "log", "wood log", "wooden chair", "chair",
 	"coal", "fuel canister", "fuel", "oil barrel", "oil", "biofuel",
 	"morsel", "steak", "ribs", "meat", "corpse",
-	"berry", "apple", "carrot", "corn", "pumpkin", "chili", "cake", "stew",
+	"apple", "carrot", "corn", "pumpkin", "chili", "cake", "stew",
 	"pelt", "tusk", "antler", "gem", "medallion", "seed",
 }
 
--- Nhóm Nguyên liệu đốt (không lọc bỏ phế liệu; gồm nhiên liệu, gỗ, thực phẩm, da thú...)
+-- Nhóm Nguyên liệu đốt
 local FUEL_POOL_NAMES = {
 	"coal", "fuel canister", "fuel", "oil barrel", "oil", "biofuel",
 	"wood", "log", "wood log", "wooden chair", "chair",
 	"morsel", "steak", "ribs", "meat", "corpse",
-	"berry", "apple", "carrot", "corn", "pumpkin", "chili", "cake", "stew",
+	"apple", "carrot", "corn", "pumpkin", "chili", "cake", "stew",
 	"pelt", "tusk", "antler", "gem", "medallion", "seed",
 	"sheet metal", "tyre", "tire", "nut", "bolt", "fan", "old radio", "radio",
 	"washing machine", "old car engine", "car engine", "ufo scrap", "ufo component",
@@ -70,12 +71,15 @@ local ALL_ITEMS_NAMES = {
 	"alien armour", "alien armor", "obsidiron body", "vampire cloak", "riot shield", "shield",
 	"old flashlight", "strong flashlight", "flashlight", "old rod", "good rod", "strong rod", "rod",
 	"taming flute", "flute", "snow shovel", "shovel", "trim kit",
-	"berry", "apple", "carrot", "corn", "pumpkin", "chili", "cake", "morsel", "steak", "ribs", "stew",
+	"apple", "carrot", "corn", "pumpkin", "chili", "cake", "morsel", "steak", "ribs", "stew",
 	"pelt", "mammoth tusk", "tusk", "antler", "cultist gem", "medallion", "seed",
 	"coal", "fuel canister", "oil barrel", "biofuel",
 	"sheet metal", "tyre", "old radio", "washing machine", "old car engine",
 	"ufo scrap", "ufo component", "ufo junk", "cultist prototype", "wood", "log", "chair",
 }
+
+-- Từ bị loại cứng: dính từ nào dưới đây là bỏ qua, bất kể trùng nhóm nào
+local EXCLUDED_WORDS = { "berry", "berries" }
 
 local CONFIG = {
 	WalkSpeed = 40,
@@ -84,10 +88,21 @@ local CONFIG = {
 	MapScanSpeed = 95,
 	MapScanRadius = 420,
 	MapScanHeight = 45,
-	DropHeight = 20,      -- Độ cao phía trên tâm MainFire / Scrapper để rớt xuống
-	DropSpread = 2.5,     -- Độ tỏa nhẹ quanh vị trí chính giữa
-	DropStepDelay = 0.02, -- Nghỉ ngắn giữa mỗi lần thả
-	AutoLoopDelay = 1.5,  -- Chu kỳ lặp khi bật Auto nguyên liệu / Auto phế liệu
+
+	-- Thả vật phẩm
+	DropHeight = 14,        -- Độ cao thả phía trên tâm đích
+	DropHeightStagger = 2,  -- Mỗi vật phẩm cao hơn vật trước một nấc nhỏ (tránh dính chùm)
+	DropSpread = 1.6,       -- Hệ số xoắn ốc quanh tâm
+	DropMaxRadius = 5,      -- Bán kính tối đa quanh tâm
+	DropFallSpeed = 45,     -- Vận tốc rơi ban đầu (studs/s), vật lý lo phần còn lại
+	DropSpin = 3,           -- Xoay nhẹ khi rơi cho tự nhiên
+	DropStepDelay = 0.04,   -- Nghỉ giữa mỗi vật phẩm
+	DropClaimDelay = 0.04,  -- Chờ sau khi xin quyền kéo vật phẩm
+	DropReleaseDelay = 0.15,-- Chờ trước khi nhả quyền kéo
+	DropSkipRadius = 4,     -- Vật đã nằm sát tâm đích thì bỏ qua
+	DropSkipHeight = 6,
+
+	AutoLoopDelay = 1.5,
 	EquipInterval = 1.0,
 	ChopDelay = 0.05,
 	ChopMaxRange = 600,
@@ -134,15 +149,52 @@ local function logDebug(msg)
 	end
 end
 
-local function matchesAnyKeyword(name, list)
-	if not name then return false end
-	local lower = string.lower(name)
+-- ========================
+-- BỘ LỌC THEO TỪ NGUYÊN (word-boundary)
+-- "Donut" không còn dính "nut", "Soil" không dính "oil", "Logo" không dính "log"
+-- Tên CamelCase ("OldAxe", "UFOScrap") được tách từ trước khi so.
+-- ========================
+local function normalizeName(name)
+	local s = tostring(name or "")
+	s = s:gsub("(%l)(%u)", "%1 %2")
+	s = s:gsub("(%u)(%u%l)", "%1 %2")
+	s = string.lower(s)
+	s = s:gsub("[^%a]+", " ")
+	return " " .. s .. " "
+end
+
+local function compileKeywords(list)
+	local out, seen = {}, {}
 	for _, kw in ipairs(list) do
-		if string.find(lower, kw, 1, true) then
+		local single = " " .. kw .. " "
+		if not seen[single] then
+			seen[single] = true
+			table.insert(out, single)
+			table.insert(out, " " .. kw .. "s ")
+		end
+	end
+	return out
+end
+
+local function matchesCompiled(name, compiled)
+	local n = normalizeName(name)
+	for _, pattern in ipairs(compiled) do
+		if string.find(n, pattern, 1, true) then
 			return true
 		end
 	end
 	return false
+end
+
+local WEAPON_C = compileKeywords(WEAPON_FILTER_NAMES)
+local SCRAP_C = compileKeywords(SCRAP_POOL_NAMES)
+local FUEL_C = compileKeywords(FUEL_POOL_NAMES)
+local ALL_ITEMS_C = compileKeywords(ALL_ITEMS_NAMES)
+local EXCLUDED_C = compileKeywords(EXCLUDED_WORDS)
+
+local function isItemAccepted(name, compiledPool)
+	if matchesCompiled(name, EXCLUDED_C) then return false end
+	return matchesCompiled(name, compiledPool)
 end
 
 local function getCharacterParts()
@@ -174,32 +226,25 @@ local function getBaseCFrame(obj)
 	return nil
 end
 
+-- Dời đối tượng tới targetCF (Model dùng PivotTo, nên không cần PrimaryPart)
 local function setObjectCFrame(obj, targetCF)
 	if not obj or not targetCF then return end
-	if obj:IsA("BasePart") then
-		obj.AssemblyLinearVelocity = Vector3.zero
-		obj.CFrame = targetCF
-	elseif obj:IsA("Model") then
-		for _, p in ipairs(obj:GetDescendants()) do
-			if p:IsA("BasePart") then
-				p.AssemblyLinearVelocity = Vector3.zero
-			end
-		end
-		if obj.PrimaryPart then
-			obj:PivotTo(targetCF)
-		else
-			local part = obj:FindFirstChildWhichIsA("BasePart", true)
-			if part then
-				local offset = part.CFrame:ToObjectSpace(obj:GetBoundingBox())
-				part.CFrame = targetCF * offset:Inverse()
-			end
-		end
-	elseif obj:IsA("Tool") then
+	if obj:IsA("Tool") then
 		local handle = obj:FindFirstChild("Handle") or obj:FindFirstChildWhichIsA("BasePart", true)
 		if handle then
 			handle.AssemblyLinearVelocity = Vector3.zero
 			handle.CFrame = targetCF
 		end
+	elseif obj:IsA("PVInstance") then
+		for _, p in ipairs(obj:GetDescendants()) do
+			if p:IsA("BasePart") then
+				p.AssemblyLinearVelocity = Vector3.zero
+			end
+		end
+		if obj:IsA("BasePart") then
+			obj.AssemblyLinearVelocity = Vector3.zero
+		end
+		obj:PivotTo(targetCF)
 	end
 end
 
@@ -252,41 +297,131 @@ local function findScrapperCenter()
 	return findMainFireCenter()
 end
 
--- Thả vật phẩm từ trên cao xuống vị trí chính giữa của đích (không lọc chéo)
-local function dropItemsFromAboveToCenter(keywordList, centerPos, label, shouldStopFn)
+-- ========================
+-- THẢ VẬT PHẨM RƠI VẬT LÝ
+-- Lỗi "cứng đơ giữa không trung": vật bị Anchored / không có quyền vật lý nên chỉ đứng yên.
+-- Cách sửa: xin quyền kéo -> bỏ Anchored, bật CanCollide -> dời lên cao -> cho vận tốc rơi + xoay -> nhả quyền.
+-- ========================
+local dragStartEvent, dragStopEvent
+
+-- [giả định, không có trong dump bạn đưa: tên remote kéo vật phẩm của game; dò theo tên lúc chạy]
+-- Nếu không tìm thấy, vẫn thả bình thường nhưng vật có thể không rơi nếu server giữ quyền vật lý.
+local function findDragRemotes()
+	local container = ReplicatedStorage:FindFirstChild("RemoteEvents") or ReplicatedStorage
+	for _, v in ipairs(container:GetDescendants()) do
+		if v:IsA("RemoteEvent") then
+			if v.Name == "RequestStartDraggingItem" then
+				dragStartEvent = v
+			elseif v.Name == "StopDraggingItem" then
+				dragStopEvent = v
+			end
+		end
+	end
+end
+
+local function getItemParts(obj)
+	local parts = {}
+	if obj:IsA("BasePart") then
+		table.insert(parts, obj)
+	end
+	for _, d in ipairs(obj:GetDescendants()) do
+		if d:IsA("BasePart") then
+			table.insert(parts, d)
+		end
+	end
+	return parts
+end
+
+local function releaseToPhysics(parts)
+	local spin = CONFIG.DropSpin
+	for _, part in ipairs(parts) do
+		part.Anchored = false
+		part.CanCollide = true
+		part.AssemblyLinearVelocity = Vector3.new(0, -CONFIG.DropFallSpeed, 0)
+		part.AssemblyAngularVelocity = Vector3.new(
+			(math.random() - 0.5) * spin,
+			(math.random() - 0.5) * spin,
+			(math.random() - 0.5) * spin
+		)
+	end
+end
+
+local function dropOneItem(obj, dropPos)
+	local parts = getItemParts(obj)
+	if #parts == 0 then return false end
+
+	if dragStartEvent then
+		pcall(function() dragStartEvent:FireServer(obj) end)
+		task.wait(CONFIG.DropClaimDelay)
+	end
+
+	local ok = pcall(function()
+		if obj:IsA("Tool") then
+			local handle = obj:FindFirstChild("Handle") or parts[1]
+			handle.CFrame = CFrame.new(dropPos)
+		else
+			obj:PivotTo(CFrame.new(dropPos))
+		end
+		releaseToPhysics(parts)
+	end)
+
+	if dragStopEvent then
+		task.delay(CONFIG.DropReleaseDelay, function()
+			pcall(function() dragStopEvent:FireServer(obj) end)
+		end)
+	end
+
+	return ok
+end
+
+-- Chỉ quét con trực tiếp của workspace.Items, không quét cả descendants,
+-- nên mảnh con bên trong model không bị bắt nhầm và không bị thả lẻ.
+local function dropItemsFromAboveToCenter(compiledPool, centerPos, label, shouldStopFn)
 	local itemsFolder = workspace:FindFirstChild("Items")
-	local scanRoot = itemsFolder or workspace
+	if not itemsFolder then
+		logDebug(tostring(label) .. ": không thấy workspace.Items")
+		return 0
+	end
+
+	if not dragStartEvent or not dragStopEvent then
+		findDragRemotes()
+	end
+
 	local droppedCount = 0
 
-	for _, obj in ipairs(scanRoot:GetDescendants()) do
+	for _, obj in ipairs(itemsFolder:GetChildren()) do
 		if isDestroyed or (shouldStopFn and shouldStopFn()) then
 			break
 		end
-		if (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool")) and matchesAnyKeyword(obj.Name, keywordList) then
+		if (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool")) and isItemAccepted(obj.Name, compiledPool) then
 			local cf = getBaseCFrame(obj)
 			if cf then
-				local angle = droppedCount * 1.1
-				local radius = (droppedCount % 3) * (CONFIG.DropSpread * 0.35)
-				local dropPos = centerPos + Vector3.new(
-					math.cos(angle) * radius,
-					CONFIG.DropHeight + (droppedCount % 6) * 1.1,
-					math.sin(angle) * radius
-				)
+				local offset = cf.Position - centerPos
+				local flatDist = Vector3.new(offset.X, 0, offset.Z).Magnitude
+				local alreadyThere = flatDist <= CONFIG.DropSkipRadius and math.abs(offset.Y) <= CONFIG.DropSkipHeight
 
-				local ok = pcall(function()
-					setObjectCFrame(obj, CFrame.new(dropPos))
-				end)
-				if ok then
-					droppedCount += 1
-				end
-				if CONFIG.DropStepDelay > 0 then
-					task.wait(CONFIG.DropStepDelay)
+				if not alreadyThere then
+					local n = droppedCount + 1
+					local angle = n * 2.399963 -- góc vàng, rải đều không chồng nhau
+					local radius = math.min(CONFIG.DropSpread * math.sqrt(n), CONFIG.DropMaxRadius)
+					local dropPos = centerPos + Vector3.new(
+						math.cos(angle) * radius,
+						CONFIG.DropHeight + (n % 4) * CONFIG.DropHeightStagger,
+						math.sin(angle) * radius
+					)
+
+					if dropOneItem(obj, dropPos) then
+						droppedCount += 1
+					end
+					if CONFIG.DropStepDelay > 0 then
+						task.wait(CONFIG.DropStepDelay)
+					end
 				end
 			end
 		end
 	end
 
-	logDebug(tostring(label) .. ": thả " .. tostring(droppedCount) .. " vật phẩm từ trên xuống")
+	logDebug(tostring(label) .. ": thả " .. tostring(droppedCount) .. " vật phẩm")
 	return droppedCount
 end
 
@@ -304,7 +439,7 @@ local function getFilteredWeaponsInBag()
 	for _, bag in ipairs(containers) do
 		if bag then
 			for _, item in ipairs(bag:GetChildren()) do
-				if matchesAnyKeyword(item.Name, WEAPON_FILTER_NAMES) then
+				if matchesCompiled(item.Name, WEAPON_C) then
 					table.insert(found, item)
 				end
 			end
@@ -343,6 +478,7 @@ local function findRemotes()
 end
 
 local equipEvent, damageEvent, chestEvent, coinEvent = findRemotes()
+findDragRemotes()
 
 -- ========================
 -- 1. GIAO DIỆN 2 CỘT + TABS
@@ -943,12 +1079,12 @@ task.spawn(function()
 	end
 end)
 
--- Luồng Auto nguyên liệu (thả từ trên xuống tâm MainFire, không lọc bỏ phế liệu)
+-- Luồng Auto nguyên liệu (thả rơi xuống tâm MainFire)
 task.spawn(function()
 	while not isDestroyed do
 		if state.AutoFuel then
 			dropItemsFromAboveToCenter(
-				FUEL_POOL_NAMES,
+				FUEL_C,
 				findMainFireCenter(),
 				"Auto Nguyên liệu -> MainFire",
 				function() return not state.AutoFuel end
@@ -958,12 +1094,12 @@ task.spawn(function()
 	end
 end)
 
--- Luồng Auto phế liệu (thả từ trên xuống tâm Scrapper, không lọc bỏ nguyên liệu)
+-- Luồng Auto phế liệu (thả rơi xuống tâm Scrapper)
 task.spawn(function()
 	while not isDestroyed do
 		if state.AutoScrap then
 			dropItemsFromAboveToCenter(
-				SCRAP_POOL_NAMES,
+				SCRAP_C,
 				findScrapperCenter(),
 				"Auto Phế liệu -> Scrapper",
 				function() return not state.AutoScrap end
@@ -1067,7 +1203,7 @@ addToggleToCol(c2L, "Auto mở map", 1, function(enabled)
 end)
 
 addActionToCol(c2L, "Auto Items -> MainFire", 2, function()
-	dropItemsFromAboveToCenter(ALL_ITEMS_NAMES, findMainFireCenter(), "Auto Items -> MainFire", nil)
+	dropItemsFromAboveToCenter(ALL_ITEMS_C, findMainFireCenter(), "Auto Items -> MainFire", nil)
 end)
 
 addToggleToCol(c2R, "Auto nguyên liệu", 1, function(enabled)
